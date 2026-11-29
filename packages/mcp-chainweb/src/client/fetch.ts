@@ -75,7 +75,21 @@ export function createChainwebClient(
   });
 
   async function readJson<T>(resp: Response, url: string): Promise<T> {
-    const text = await resp.text();
+    let text: string;
+    try {
+      text = await resp.text();
+    } catch (error) {
+      // The time limit covers the body too; a node that sends headers and
+      // then stalls ends here.
+      const name = (error as { name?: string } | null)?.name;
+      throw new McpToolError(
+        name === 'TimeoutError' || name === 'AbortError'
+          ? 'NETWORK_TIMEOUT'
+          : 'NETWORK_REQUEST_FAILED',
+        `Reading the response from ${url} failed: ${error instanceof Error ? error.message : String(error)}`,
+        true
+      );
+    }
     if (!resp.ok) {
       throw new McpToolError(
         'CHAINWEB_HTTP_ERROR',

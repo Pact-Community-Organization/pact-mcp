@@ -21,6 +21,7 @@
  */
 
 import http from 'node:http';
+import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 
 export interface MockResponses {
@@ -252,6 +253,15 @@ function handle(
       );
       return;
     }
+    // With signatureVerification=true a node checks every signature, as it
+    // does on /send.
+    if (/[?&]signatureVerification=true(&|$)/.test(url)) {
+      const bad = signatureError(body);
+      if (bad) {
+        send(res, 400, bad, 'text/plain');
+        return;
+      }
+    }
     // Distinguish exec vs cont payload so tests can configure
     // distinct responses for deploy_module vs continue_pact scenarios.
     const isCont = isContinuationPayload(body);
@@ -287,6 +297,19 @@ function handle(
   const sendMatch =
     /^\/chainweb\/0\.0\/[^/]+\/chain\/\d+\/pact\/api\/v1\/send$/.exec(url);
   if (method === 'POST' && sendMatch) {
+    let cmds: unknown[] = [];
+    try {
+      cmds = (JSON.parse(body) as { cmds?: unknown[] }).cmds ?? [];
+    } catch {
+      /* fall through with no commands */
+    }
+    for (const c of cmds) {
+      const bad = signatureError(JSON.stringify(c));
+      if (bad) {
+        send(res, 400, bad, 'text/plain');
+        return;
+      }
+    }
     send(res, state.sendStatus ?? 200, state.send ?? DEFAULT_SEND);
     return;
   }
@@ -347,4 +370,75 @@ function isContinuationPayload(body: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * What a node checks before it accepts a signed command: one signature per
+ * signer, each a valid ED25519 signature of the command hash by that
+ * signer's key. Returns the refusal text, or null when the command is
+ * acceptable. A command that names no signers has nothing to verify.
+ *
+ * This is what makes a "build, sign, send" test mean something: a tool that
+ * hands out one command and submits another gets refused here, as it would
+ * on a chain.
+ */
+function signatureError(txJson: string): string | null {
+  let tx: { cmd?: unknown; hash?: unknown; sigs?: unknown };
+  let signers: Array<{ pubKey?: unknown }>;
+  try {
+    tx = JSON.parse(txJson) as typeof tx;
+    if (typeof tx.cmd !== 'string') return null;
+    signers =
+      (JSON.parse(tx.cmd) as { signers?: Array<{ pubKey?: unknown }> })
+        .signers ?? [];
+  } catch {
+    return null;
+  }
+  if (signers.length === 0) return null;
+  const refusal = `Validation failed for hash "${String(tx.hash)}": Invalid transaction sigs`;
+  const sigs = Array.isArray(tx.sigs) ? tx.sigs : [];
+  if (sigs.length !== signers.length || typeof tx.hash !== 'string') {
+    return refusal;
+  }
+  for (let i = 0; i < signers.length; i++) {
+    const pubKey = signers[i]!.pubKey;
+    const sig = (sigs[i] as { sig?: unknown } | null)?.sig;
+    if (typeof pubKey !== 'string' || typeof sig !== 'string') return refusal;
+    try {
+      const key = crypto.createPublicKey({
+        key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(pubKey, 'hex')]),
+        format: 'der',
+        type: 'spki'
+      });
+      const ok = crypto.verify(
+        null,
+        Buffer.from(tx.hash, 'base64url'),
+        key,
+        Buffer.from(sig, 'hex')
+      );
+      if (!ok) return refusal;
+    } catch {
+      return refusal;
+    }
+  }
+  return null;
+}
+
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+/** A throwaway ED25519 key for tests: the public key in Pact's hex form. */
+export function makeTestKey(): {
+  publicKey: string;
+  sign(hash: string): { sig: string };
+} {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  return {
+    publicKey: raw.toString('hex'),
+    sign: (hash: string) => ({
+      sig: crypto
+        .sign(null, Buffer.from(hash, 'base64url'), privateKey)
+        .toString('hex')
+    })
+  };
 }

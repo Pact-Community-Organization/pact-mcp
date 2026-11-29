@@ -1,18 +1,23 @@
 /**
- * @fileoverview chainweb_continue_pact - continue a cross-chain defpact step.
+ * @fileoverview chainweb_continue_pact - build and preflight a defpact step.
  *
  * Builds a continuation command (`cmd.payload.cont = { pactId, step,
- * rollback, proof, data }`), routes it to the target chain, runs `/local`
- * preflight, and — iff signatures are supplied — POSTs to `/send`.
+ * rollback, proof, data }`) for the target chain, simulates it on the node,
+ * and returns the unsigned command. It never submits: the caller signs
+ * `unsignedTx.hash` outside this server and sends `{ cmd, hash, sigs }` with
+ * `chainweb_send`.
  *
- * Signer is SCOPED by default (caller supplies `signerCapabilities`,
- * typically including `coin.GAS`). This differs from `deploy_module` which
- * uses an unscoped signer — see user-memory devnet-deploy-patterns.md.
+ * (Earlier versions also took `sigs` and submitted. That path could not
+ * work against a real node: a command embeds its creation time and a nonce,
+ * so the second call built a different command with a different hash than
+ * the one the caller had signed.)
  *
- * Known limitation (memory: continuation transitive deps bug): the
- * continuation tx's JSON may need to explicitly reference all transitive
- * modules. This tool does NOT auto-inject dependencies — callers must
- * construct `envData` accordingly. See README.
+ * The signer is SCOPED to `signerCapabilities` (default `coin.GAS`), unlike
+ * `chainweb_deploy_module`, whose signer must be unscoped.
+ *
+ * `pactId`, `step` and the target chain come from the `continuation` object
+ * that `chainweb_local` and `chainweb_poll` return for the previous step:
+ * the next step index is `continuation.step + 1`.
  */
 
 import { z } from 'zod';
@@ -21,9 +26,15 @@ import { McpToolError } from '@pact-community/mcp-shared';
 import type { ChainwebClient } from '../client/fetch.js';
 import {
   runLocalPreflight,
-  extractErrorMessage,
-  type PreflightResponse
+  extractErrorMessage
 } from '../client/preflight.js';
+import {
+  TxMetaShape,
+  clockAheadWarning,
+  metaOverrides,
+  type TxContinuation,
+  type TxEvent
+} from '../client/tx.js';
 
 const CHAIN_ID_REGEX = /^(1?[0-9])$/;
 const PUBKEY_REGEX = /^[0-9a-fA-F]{64}$/;
@@ -39,13 +50,24 @@ export const ContinuePactInputShape = {
   pactId: z
     .string()
     .regex(PACT_ID_REGEX)
-    .describe('Defpact id from the originating transaction.'),
-  step: z.number().int().min(0).max(1024).describe('Step index to continue.'),
+    .describe(
+      'Defpact id: continuation.pactId from the previous step (the request key of the transaction that started the defpact).'
+    ),
+  step: z
+    .number()
+    .int()
+    .min(0)
+    .max(1024)
+    .describe(
+      'Index of the step to run: the previous continuation.step + 1 (the same index when rolling back).'
+    ),
   rollback: z.boolean().default(false).describe('Run the rollback branch.'),
   targetChainId: z
     .string()
     .regex(CHAIN_ID_REGEX)
-    .describe('Chain id where the continuation executes (0..19).'),
+    .describe(
+      'Chain id where the step executes (0..19): continuation.targetChainId for a cross-chain step, otherwise the chain the defpact started on.'
+    ),
   proof: z
     .string()
     .optional()
@@ -55,7 +77,7 @@ export const ContinuePactInputShape = {
   envData: z
     .record(z.string(), z.unknown())
     .optional()
-    .describe('Optional env-data for the continuation step.'),
+    .describe('Optional transaction data for the continuation step.'),
   signerKey: z
     .string()
     .regex(PUBKEY_REGEX)
@@ -64,14 +86,17 @@ export const ContinuePactInputShape = {
     .array(
       z.object({
         name: z.string().regex(CAP_NAME_REGEX),
-        args: z.array(z.unknown()).default([])
+        args: z
+          .array(z.unknown())
+          .default([])
+          .describe('Write a decimal as {"decimal":"1.0"}.')
       })
     )
     .min(1)
     .max(16)
     .optional()
     .describe(
-      'Signer capabilities (scoped). Default: [{ name: "coin.GAS", args: [] }].'
+      'Capabilities the signature is scoped to. Default: [{ name: "coin.GAS", args: [] }].'
     ),
   gasLimit: z
     .number()
@@ -85,13 +110,10 @@ export const ContinuePactInputShape = {
     .min(1)
     .max(256)
     .optional()
-    .describe('Sender account (default: sender00).'),
-  sigs: z
-    .array(z.object({ sig: z.string().min(1) }))
-    .optional()
     .describe(
-      'Optional signatures. When provided the server submits to /send; otherwise returns the unsigned envelope.'
-    )
+      'Account that pays for gas on the target chain (default: sender00, which exists on a devnet only).'
+    ),
+  ...TxMetaShape
 };
 export const ContinuePactInputSchema = z.object(ContinuePactInputShape);
 
@@ -101,25 +123,25 @@ export interface ContinuePactResult {
     ok: boolean;
     gasUsed: number;
     error?: string;
+    warnings?: string[];
+    events?: TxEvent[];
+    /** Defpact state after this step, when further steps remain. */
+    continuation?: TxContinuation;
   };
-  submitted: boolean;
-  requestKey?: string;
+  /**
+   * Present iff the preflight passed: sign `hash`, then submit
+   * `{ cmd, hash, sigs: [{ sig }] }` with `chainweb_send`.
+   */
   unsignedTx?: { cmd: string; hash: string };
 }
 
 export interface ContinuePactToolConfig {
   client: ChainwebClient;
   defaultSender?: string;
-  gasPrice?: number;
-}
-
-interface RawSendResponse {
-  requestKeys?: string[];
 }
 
 export function createContinuePactTool(config: ContinuePactToolConfig) {
   const defaultSender = config.defaultSender ?? 'sender00';
-  const gasPrice = config.gasPrice ?? 1e-7;
   return async function continuePact(
     args: unknown
   ): Promise<{ content: ContinuePactResult[] }> {
@@ -149,9 +171,7 @@ export function createContinuePactTool(config: ContinuePactToolConfig) {
       { name: 'coin.GAS', args: [] as unknown[] }
     ];
 
-    // Continuation builder. Proof is optional for same-chain
-    // continuations; required for cross-chain. We pass `null` when absent
-    // (Pact's `read-continuation-proof` accepts null for same-chain).
+    // Proof is optional for same-chain continuations; required cross-chain.
     let builder = Pact.builder.continuation({
       pactId: input.pactId,
       step: input.step,
@@ -159,9 +179,6 @@ export function createContinuePactTool(config: ContinuePactToolConfig) {
       ...(input.proof !== undefined ? { proof: input.proof } : {})
     });
 
-    // SCOPED signer — continuations benefit from
-    // capability scoping (memory: scoped signers are correct for
-    // defpact continuations; unscoped is only for module deploys).
     builder = builder.addSigner(input.signerKey, (withCap) =>
       caps.map((c) => withCap(c.name as never, ...(c.args as never[])))
     );
@@ -170,8 +187,8 @@ export function createContinuePactTool(config: ContinuePactToolConfig) {
       .setMeta({
         chainId: input.targetChainId as never,
         gasLimit: input.gasLimit,
-        gasPrice,
-        senderAccount: input.sender ?? defaultSender
+        senderAccount: input.sender ?? defaultSender,
+        ...metaOverrides(input)
       })
       .setNetworkId(config.client.networkId);
 
@@ -182,27 +199,15 @@ export function createContinuePactTool(config: ContinuePactToolConfig) {
     }
 
     const unsigned = builder.createTransaction();
-    const hasSigs = Array.isArray(input.sigs) && input.sigs.length > 0;
-    const txForLocal = hasSigs
-      ? { cmd: unsigned.cmd, hash: unsigned.hash, sigs: input.sigs }
-      : unsigned;
+    const pre = await runLocalPreflight(
+      config.client,
+      input.targetChainId,
+      unsigned,
+      { preflight: true, signatureVerification: false }
+    );
 
-    let pre: PreflightResponse;
-    try {
-      pre = await runLocalPreflight(
-        config.client,
-        input.targetChainId,
-        txForLocal,
-        { signatureVerification: hasSigs }
-      );
-    } catch (err) {
-      if (err instanceof McpToolError) throw err;
-      throw new McpToolError(
-        'CONTINUE_PREFLIGHT_ERROR',
-        `Preflight transport error: ${String(err).slice(0, 500)}`,
-        false
-      );
-    }
+    const clock = clockAheadWarning(unsigned.cmd, pre.blockTimeSec);
+    const warnings = clock ? [...pre.warnings, clock] : pre.warnings;
 
     if (pre.status === 'failure') {
       return {
@@ -212,47 +217,25 @@ export function createContinuePactTool(config: ContinuePactToolConfig) {
             preflight: {
               ok: false,
               gasUsed: pre.gasUsed,
-              error: extractErrorMessage(pre.result).slice(0, 500)
-            },
-            submitted: false
+              error: extractErrorMessage(pre.result).slice(0, 1000)
+            }
           }
         ]
       };
-    }
-
-    if (!hasSigs) {
-      return {
-        content: [
-          {
-            targetChainId: input.targetChainId,
-            preflight: { ok: true, gasUsed: pre.gasUsed },
-            submitted: false,
-            unsignedTx: { cmd: unsigned.cmd, hash: unsigned.hash }
-          }
-        ]
-      };
-    }
-
-    const sendPath = `/chainweb/0.0/${config.client.networkId}/chain/${input.targetChainId}/pact/api/v1/send`;
-    const sendResp = await config.client.postJson<RawSendResponse>(sendPath, {
-      cmds: [{ cmd: unsigned.cmd, hash: unsigned.hash, sigs: input.sigs }]
-    });
-    const requestKey = sendResp.requestKeys?.[0];
-    if (typeof requestKey !== 'string' || requestKey.length === 0) {
-      throw new McpToolError(
-        'SEND_NO_REQUEST_KEY',
-        'Chainweb /send did not return a requestKey.',
-        false
-      );
     }
 
     return {
       content: [
         {
           targetChainId: input.targetChainId,
-          preflight: { ok: true, gasUsed: pre.gasUsed },
-          submitted: true,
-          requestKey
+          preflight: {
+            ok: true,
+            gasUsed: pre.gasUsed,
+            ...(warnings.length > 0 ? { warnings } : {}),
+            ...(pre.events.length > 0 ? { events: pre.events } : {}),
+            ...(pre.continuation ? { continuation: pre.continuation } : {})
+          },
+          unsignedTx: { cmd: unsigned.cmd, hash: unsigned.hash }
         }
       ]
     };

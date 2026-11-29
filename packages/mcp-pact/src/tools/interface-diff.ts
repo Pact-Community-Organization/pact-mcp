@@ -9,7 +9,6 @@ import fs from 'node:fs';
 import { z } from 'zod';
 import {
   resolveInsideWorkspace,
-  sanitizeToolOutput,
   McpToolError
 } from '@pact-community/mcp-shared';
 import {
@@ -43,8 +42,16 @@ export interface InterfaceDiffResult {
   moduleName: { before: string | null; after: string | null };
   added: DiffSymbol[];
   removed: DiffSymbol[];
+  /** Same name, different declaration: parameters, types, fields, governance. */
   changed: Array<{ name: string; kind: SymbolKind; before: DiffSymbol; after: DiffSymbol }>;
-  unchanged: DiffSymbol[];
+  /**
+   * Same declaration, different body or documentation. Not an interface
+   * change: callers are unaffected, behaviour may not be.
+   */
+  implementationChanged: Array<{ name: string; kind: SymbolKind }>;
+  /** Symbols identical in both files. */
+  unchangedCount: number;
+  /** True when a symbol was removed or its declaration changed. */
   breakingChange: boolean;
   parseWarnings: string[];
 }
@@ -68,7 +75,7 @@ export function createInterfaceDiffTool(config: InterfaceDiffToolConfig) {
     const warnings = [
       ...beforeExtract.parseWarnings.map((w) => `[before] ${w}`),
       ...afterExtract.parseWarnings.map((w) => `[after] ${w}`)
-    ].map((w) => sanitizeToolOutput(w).text);
+    ];
 
     if (
       beforeExtract.symbols.length === 0 &&
@@ -87,7 +94,8 @@ export function createInterfaceDiffTool(config: InterfaceDiffToolConfig) {
     const added: DiffSymbol[] = [];
     const removed: DiffSymbol[] = [];
     const changed: InterfaceDiffResult['changed'] = [];
-    const unchanged: DiffSymbol[] = [];
+    const implementationChanged: InterfaceDiffResult['implementationChanged'] = [];
+    let unchangedCount = 0;
 
     const allKeys = new Set<string>([
       ...beforeIndex.keys(),
@@ -102,15 +110,23 @@ export function createInterfaceDiffTool(config: InterfaceDiffToolConfig) {
       } else if (!b && a) {
         added.push(toDiffSymbol(a));
       } else if (b && a) {
-        if (normalizeSignature(b.signature) === normalizeSignature(a.signature)) {
-          unchanged.push(toDiffSymbol(a));
-        } else {
+        if (b.signature !== a.signature) {
           changed.push({
             name: a.name,
             kind: a.kind,
             before: toDiffSymbol(b),
             after: toDiffSymbol(a)
           });
+        } else if (
+          b.form !== a.form &&
+          a.kind !== 'module' &&
+          a.kind !== 'interface'
+        ) {
+          // A module's own text changes whenever anything inside it does;
+          // the entries for what is inside say what.
+          implementationChanged.push({ name: a.name, kind: a.kind });
+        } else {
+          unchangedCount++;
         }
       }
     }
@@ -125,7 +141,10 @@ export function createInterfaceDiffTool(config: InterfaceDiffToolConfig) {
       added: sortSymbols(added),
       removed: sortSymbols(removed),
       changed: changed.sort((x, y) => x.name.localeCompare(y.name)),
-      unchanged: sortSymbols(unchanged),
+      implementationChanged: implementationChanged.sort((x, y) =>
+        x.name.localeCompare(y.name)
+      ),
+      unchangedCount,
       breakingChange,
       parseWarnings: warnings
     };
@@ -173,12 +192,8 @@ function toDiffSymbol(s: PactSymbol): DiffSymbol {
   return {
     kind: s.kind,
     name: s.name,
-    signature: sanitizeToolOutput(s.signature).text
+    signature: s.signature
   };
-}
-
-function normalizeSignature(s: string): string {
-  return s.replace(/\s+/g, ' ').trim();
 }
 
 function sortSymbols(arr: DiffSymbol[]): DiffSymbol[] {

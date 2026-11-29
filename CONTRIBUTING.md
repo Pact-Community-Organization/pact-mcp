@@ -64,6 +64,31 @@ pnpm -F @pact-community/mcp-shared test   # one package
 pnpm -r test:coverage                     # with coverage gates
 ```
 
+### Tests must answer the way the real thing does
+
+Twice a green suite has hidden tools that failed against every real target:
+the mock node answered in a shape no node uses, and the stand-in pact binary
+printed output the interpreter never prints. So:
+
+- **Never write by hand what an external program "should" return.** Record
+  it. The pact stand-in (`packages/mcp-pact/tests/fixtures/mock-pact.sh`)
+  replays files written by `capture.sh` from the real binary; node response
+  fixtures under `packages/mcp-chainweb/tests/fixtures/captured/` are bodies
+  captured from a node and say which.
+- **Run the live lanes** before changing how a tool reads external output:
+
+  ```bash
+  # pact binary on PATH: runs automatically, and compares the recordings
+  pnpm -F @pact-community/mcp-pact test
+
+  # a devnet: read path, or with a devnet key the full build-sign-send loop
+  PACT_COMMUNITY_ENABLE_DEVNET_E2E=true pnpm test:e2e:devnet
+  ```
+
+  See each package's README for the variables.
+- Test runs use a throwaway home directory (`vitest.test-home.ts`), so they
+  never write to your own audit log.
+
 ### Code Standards
 
 - **TypeScript strict mode**, ESM only (`type: "module"`)

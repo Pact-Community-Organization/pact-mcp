@@ -1,1 +1,2 @@
-; batch-fail.repl
+;; One failing expectation.
+(expect "batch-fail" 1 2)

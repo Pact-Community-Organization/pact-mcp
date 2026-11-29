@@ -22,8 +22,8 @@ describe('pact_interface_diff', () => {
     expect(p.added).toEqual([]);
     expect(p.removed).toEqual([]);
     expect(p.changed).toEqual([]);
-    expect(p.unchanged.length).toBeGreaterThan(0);
-    expect(p.unchanged.some((s) => s.name === 'foo')).toBe(true);
+    expect(p.implementationChanged).toEqual([]);
+    expect(p.unchangedCount).toBeGreaterThan(0);
   });
 
   test('detects added, removed and changed symbols', async () => {
@@ -67,6 +67,81 @@ describe('pact_interface_diff', () => {
     ).toBe(true);
 
     expect(p.breakingChange).toBe(true);
+  });
+
+  // What a caller can observe did not change: same names, same parameter
+  // and return types, same schema fields. Only a body, a docstring and a
+  // constant's value did.
+  test('a body, docstring or constant-value change is not an interface change', async () => {
+    const p = (
+      await diff({
+        before: 'iface-impl-before.pact',
+        after: 'iface-impl-after.pact'
+      })
+    ).content[0]!;
+    expect(p.breakingChange).toBe(false);
+    expect(p.added).toEqual([]);
+    expect(p.removed).toEqual([]);
+    expect(p.changed).toEqual([]);
+    expect(p.implementationChanged).toEqual([
+      { name: 'account', kind: 'defschema' },
+      { name: 'FEE', kind: 'defconst' },
+      { name: 'quote', kind: 'defun' }
+    ]);
+    // GOVERNANCE, accounts, balance-of and the module itself.
+    expect(p.unchangedCount).toBe(4);
+  });
+
+  test('a signature is the declaration only, never the body', async () => {
+    const p = (
+      await diff({
+        before: 'iface-before.pact',
+        after: 'iface-after.pact'
+      })
+    ).content[0]!;
+    for (const c of p.changed) {
+      expect(c.before.signature).not.toContain('@doc');
+      expect(c.before.signature).not.toContain('"');
+    }
+    const transfer = p.changed.find((c) => c.name === 'transfer')!;
+    expect(transfer.before.signature).toMatch(/^\(defun transfer:\S+ \([^()]*\)\)$/);
+  });
+
+  // The old signature was the first 240 characters of the form, so a change
+  // further along a long parameter list went unseen.
+  test('a change at the end of a long parameter list is detected', async () => {
+    const p = (
+      await diff({
+        before: 'iface-long-before.pact',
+        after: 'iface-long-after.pact'
+      })
+    ).content[0]!;
+    expect(p.breakingChange).toBe(true);
+    expect(p.changed).toHaveLength(1);
+    expect(p.changed[0]!.before.signature).toContain('rounding-precision:integer');
+    expect(p.changed[0]!.after.signature).toContain('rounding-precision:decimal');
+  });
+
+  test('an interface file is read like a module', async () => {
+    const p = (
+      await diff({
+        before: 'iface-interface-before.pact',
+        after: 'iface-interface-after.pact'
+      })
+    ).content[0]!;
+    expect(p.moduleName).toEqual({
+      before: 'iface-token-api',
+      after: 'iface-token-api'
+    });
+    expect(p.removed).toEqual([
+      {
+        kind: 'defun',
+        name: 'get-balance',
+        signature: '(defun get-balance:decimal (account:string))'
+      }
+    ]);
+    expect(p.breakingChange).toBe(true);
+    expect(p.unchangedCount).toBe(6);
   });
 
   test('rejects non-.pact extensions', async () => {
@@ -149,5 +224,35 @@ describe('extractInterface (analysis)', () => {
     const ex = extractInterface('; no module\n');
     expect(ex.moduleName).toBeNull();
     expect(ex.symbols).toHaveLength(0);
+  });
+
+  // Governance can be a keyset name in a string. Replacing it changes who
+  // controls the module.
+  test('a change of keyset governance is a breaking change', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-iface-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'a.pact'), '(module m "admin-keyset"\n  (defun f () 1))\n');
+      fs.writeFileSync(path.join(dir, 'b.pact'), '(module m "other-keyset"\n  (defun f () 1))\n');
+      const p = (
+        await createInterfaceDiffTool({ workspaceRoot: dir })({
+          before: 'a.pact',
+          after: 'b.pact'
+        })
+      ).content[0]!;
+      expect(p.breakingChange).toBe(true);
+      expect(p.changed).toEqual([
+        {
+          name: 'm',
+          kind: 'module',
+          before: { kind: 'module', name: 'm', signature: '(module m "admin-keyset")' },
+          after: { kind: 'module', name: 'm', signature: '(module m "other-keyset")' }
+        }
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

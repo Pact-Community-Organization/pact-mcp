@@ -1,16 +1,28 @@
 /**
  * @fileoverview chainweb_poll - poll /poll endpoint for tx results.
  *
- * Uses /poll (NOT /listen) because nginx on devnet enforces a hard 60s
- * upstream timeout, and /listen holds the connection open (504 bug in user
- * memory). /poll is an idempotent "give me anything you have right now"
- * request we call repeatedly until the result appears or timeout.
+ * Uses /poll (NOT /listen): a proxy in front of a node commonly cuts a
+ * request off after 60 s, and /listen holds its connection open until the
+ * transaction is mined. /poll is an idempotent "give me anything you have
+ * right now" request we call repeatedly until the result appears or the
+ * budget runs out.
+ *
+ * The default budget (45 s) stays under the 60 s request limit most MCP
+ * clients apply. A call that outlives the client's limit is discarded by
+ * the client, result and all; a call that returns `complete: false` can
+ * simply be repeated.
  */
 
 import { z } from 'zod';
-import { McpToolError, sanitizeToolOutput } from '@pact-community/mcp-shared';
+import { McpToolError } from '@pact-community/mcp-shared';
 import type { ChainwebClient } from '../client/fetch.js';
 import { unwrapPactValue, type PactValue } from '../client/unwrap.js';
+import {
+  summarizeContinuation,
+  summarizeEvents,
+  type TxContinuation,
+  type TxEvent
+} from '../client/tx.js';
 
 export const PollInputShape = {
   chainId: z
@@ -28,7 +40,9 @@ export const PollInputShape = {
     .positive()
     .max(600_000)
     .optional()
-    .describe('Total poll budget (default 120_000, max 600_000).'),
+    .describe(
+      'How long to keep polling, in ms (default 45000, max 600000). Keep it under your client\'s tool-call time limit — often 60 s — and call again while complete is false.'
+    ),
   intervalMs: z
     .number()
     .int()
@@ -47,6 +61,12 @@ export interface PollResultEntry {
   gasUsed: number;
   blockHeight: number;
   blockHash: string;
+  /** Block time as ISO-8601 UTC; absent while pending. */
+  blockTime?: string;
+  /** Events the transaction emitted; present when there are any. */
+  events?: TxEvent[];
+  /** Defpact state after this step; present when the tx ran a defpact. */
+  continuation?: TxContinuation;
 }
 
 export interface PollResult {
@@ -67,6 +87,8 @@ interface RawPollEntry {
   result?: { status?: string; data?: unknown; error?: unknown };
   gas?: number;
   logs?: unknown;
+  events?: unknown;
+  continuation?: unknown;
   metaData?: {
     blockHeight?: number;
     blockHash?: string;
@@ -76,8 +98,10 @@ interface RawPollEntry {
 }
 type RawPollResponse = Record<string, RawPollEntry>;
 
-const DEFAULT_TIMEOUT = 120_000;
+const DEFAULT_TIMEOUT = 45_000;
 const DEFAULT_INTERVAL = 5_000;
+/** Longest a single /poll request may take. */
+const REQUEST_LIMIT_MS = 30_000;
 
 export function createPollTool(config: PollToolConfig) {
   const sleep =
@@ -96,34 +120,53 @@ export function createPollTool(config: PollToolConfig) {
       `/pact/api/v1/poll`;
     const deadline = Date.now() + timeoutMs;
     const seen = new Map<string, PollResultEntry>();
+    // "Not mined yet" and "the node cannot be reached" must not look alike.
+    // A transient failure between answers is ridden out; a budget in which
+    // the node never answered once ends in that failure, not in `pending`.
+    let answered = false;
+    let lastFailure: McpToolError | null = null;
 
     while (Date.now() < deadline && seen.size < input.requestKeys.length) {
       const pending = input.requestKeys.filter((k) => !seen.has(k));
       if (pending.length === 0) break;
 
-      let resp: RawPollResponse;
+      let resp: RawPollResponse | null;
       try {
-        resp = await config.client.postJson<RawPollResponse>(path, {
-          requestKeys: pending
-        });
+        resp = await config.client.postJson<RawPollResponse | null>(
+          path,
+          { requestKeys: pending },
+          // One request may not outlive the budget for the whole call.
+          {
+            signal: AbortSignal.timeout(
+              Math.max(1_000, Math.min(REQUEST_LIMIT_MS, deadline - Date.now()))
+            )
+          }
+        );
       } catch (err) {
         if (err instanceof McpToolError && err.retryable) {
-          // Retryable HTTP 5xx — sleep and try again.
+          // A 5xx, a timeout, a refused connection: try again while the
+          // budget lasts.
+          lastFailure = err;
           await sleep(intervalMs);
           continue;
         }
         throw err;
       }
+      answered = true;
 
-      for (const [key, entry] of Object.entries(resp)) {
-        if (seen.has(key)) continue;
-        const mapped = mapEntry(key, entry);
-        if (mapped) seen.set(key, mapped);
+      if (resp && typeof resp === 'object') {
+        for (const [key, entry] of Object.entries(resp)) {
+          if (seen.has(key)) continue;
+          const mapped = mapEntry(key, entry);
+          if (mapped) seen.set(key, mapped);
+        }
       }
 
       if (seen.size >= input.requestKeys.length) break;
       await sleep(intervalMs);
     }
+
+    if (!answered && lastFailure) throw lastFailure;
 
     // Fill in pending placeholders for unresolved keys.
     const results: PollResultEntry[] = input.requestKeys.map(
@@ -152,37 +195,27 @@ function mapEntry(
     // Some node builds return empty {} for pending keys → treat as not seen.
     return null;
   }
-  const gasUsed = typeof raw.gas === 'number' ? raw.gas : 0;
-  const blockHeight = raw.metaData?.blockHeight ?? -1;
-  const blockHash = raw.metaData?.blockHash ?? '';
-  if (status === 'success') {
-    return {
-      requestKey,
-      status: 'success',
-      result: unwrapPactValue(raw.result?.data ?? null),
-      gasUsed,
-      blockHeight,
-      blockHash
-    };
-  }
-  const unwrappedErr = unwrapPactValue(raw.result?.error ?? null);
+  const blockTimeMicros = raw.metaData?.blockTime;
+  const events = summarizeEvents(raw.events);
+  const continuation = summarizeContinuation(raw.continuation);
   return {
     requestKey,
-    status: 'failure',
-    result: sanitizeErrorShape(unwrappedErr),
-    gasUsed,
-    blockHeight,
-    blockHash
+    status,
+    result: unwrapPactValue(
+      (status === 'success' ? raw.result?.data : raw.result?.error) ?? null
+    ),
+    gasUsed: typeof raw.gas === 'number' ? raw.gas : 0,
+    blockHeight: raw.metaData?.blockHeight ?? -1,
+    blockHash: raw.metaData?.blockHash ?? '',
+    ...isoTime(blockTimeMicros),
+    ...(events.length > 0 ? { events } : {}),
+    ...(continuation ? { continuation } : {})
   };
 }
 
-function sanitizeErrorShape(v: PactValue): PactValue {
-  if (typeof v === 'string') return sanitizeToolOutput(v).text;
-  if (Array.isArray(v)) return v.map(sanitizeErrorShape);
-  if (v && typeof v === 'object') {
-    const out: Record<string, PactValue> = {};
-    for (const [k, val] of Object.entries(v)) out[k] = sanitizeErrorShape(val);
-    return out;
-  }
-  return v;
+/** Block time (microseconds) as ISO-8601, or nothing if it is not a date. */
+function isoTime(micros: unknown): { blockTime?: string } {
+  if (typeof micros !== 'number' || !Number.isFinite(micros)) return {};
+  const date = new Date(micros / 1000);
+  return Number.isNaN(date.getTime()) ? {} : { blockTime: date.toISOString() };
 }

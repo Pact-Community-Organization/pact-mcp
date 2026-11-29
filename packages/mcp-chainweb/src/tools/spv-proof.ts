@@ -10,7 +10,7 @@
  */
 
 import { z } from 'zod';
-import { McpToolError, sanitizeToolOutput } from '@pact-community/mcp-shared';
+import { McpToolError } from '@pact-community/mcp-shared';
 import type { ChainwebClient } from '../client/fetch.js';
 
 const CHAIN_ID_REGEX = /^(1?[0-9])$/;
@@ -51,8 +51,23 @@ export interface SpvProofToolConfig {
   client: ChainwebClient;
 }
 
+/**
+ * Node answers that mean "ask again later", not "this will never work".
+ *
+ * The first alternative is what a chainweb-node 3.2.1 devnet returns (HTTP
+ * 400) while the target chain has not yet built far enough past the block
+ * that holds the transaction:
+ *
+ *   SPV target not reachable: target chain not reachable. Chainweb instance
+ *   is too young
+ *
+ * The rest are wordings accepted since earlier versions of this tool.
+ */
 const NOT_READY_PATTERNS =
-  /proof.*not.*ready|still.*pending|awaiting|not.*yet|tx not yet|no tx/i;
+  /SPV target not reachable|target chain not reachable|too young|proof.*not.*ready|still.*pending|awaiting|not.*yet|tx not yet|no tx/i;
+
+const NOT_READY_HINT =
+  'The proof is not available yet: the target chain has to build a few more blocks past the one that holds the transaction. Call again shortly.';
 
 export function createSpvProofTool(config: SpvProofToolConfig) {
   return async function spvProof(
@@ -97,9 +112,7 @@ export function createSpvProofTool(config: SpvProofToolConfig) {
         content: [
           {
             ready: false,
-            message: sanitizeToolOutput(
-              `Unexpected SPV response shape: ${JSON.stringify(proof).slice(0, 200)}`
-            ).text,
+            message: `Unexpected SPV response shape: ${JSON.stringify(proof).slice(0, 200)}`,
             sourceChainId: input.sourceChainId,
             targetChainId: input.targetChainId
           }
@@ -113,7 +126,7 @@ export function createSpvProofTool(config: SpvProofToolConfig) {
             content: [
               {
                 ready: false,
-                message: sanitizeToolOutput(msg).text.slice(0, 500),
+                message: `${NOT_READY_HINT} (node: ${msg.slice(0, 400)})`,
                 sourceChainId: input.sourceChainId,
                 targetChainId: input.targetChainId
               }
@@ -129,7 +142,7 @@ export function createSpvProofTool(config: SpvProofToolConfig) {
             content: [
               {
                 ready: false,
-                message: sanitizeToolOutput(msg).text.slice(0, 500),
+                message: `${NOT_READY_HINT} (node: ${msg.slice(0, 400)})`,
                 sourceChainId: input.sourceChainId,
                 targetChainId: input.targetChainId
               }

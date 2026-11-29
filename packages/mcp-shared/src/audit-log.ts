@@ -6,6 +6,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
+
+/**
+ * SHA-256 of a tool call's arguments, for the audit log.
+ *
+ * The log must let an operator tell two calls apart without ever holding
+ * what was sent: arguments carry Pact source, account names and signed
+ * transactions. A digest does that; any slice or encoding of the raw input
+ * does not.
+ */
+export function hashInput(args: unknown): string {
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(args ?? null) ?? 'null';
+  } catch {
+    return 'sha256:unserializable';
+  }
+  return 'sha256:' + crypto.createHash('sha256').update(serialized, 'utf-8').digest('hex');
+}
 
 /**
  * Audit log entry structure

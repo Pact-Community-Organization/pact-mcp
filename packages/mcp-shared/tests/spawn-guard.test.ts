@@ -250,6 +250,70 @@ describe('spawn-guard', () => {
       vi.advanceTimersByTime(1001);
 
       await expect(promise).rejects.toThrow(McpSpawnError);
+      await expect(promise).rejects.toMatchObject({ code: 'SPAWN_TIMEOUT', retryable: true });
+      expect(mockChild.kill).toHaveBeenCalledWith('SIGTERM');
+
+      // A child that ignores the first signal is killed outright.
+      vi.advanceTimersByTime(2_001);
+      expect(mockChild.kill).toHaveBeenCalledWith('SIGKILL');
+
+      vi.useRealTimers();
+    });
+
+    it('stops reading and kills a child that prints past the output cap', async () => {
+      const promise = spawnWithOutput('yes', [], { maxBuffer: 10 });
+
+      const stdoutCallback = mockChild.stdout.on.mock.calls.find((call: any) => call[0] === 'data')[1];
+      stdoutCallback(Buffer.from('0123456789ABCDEF'));
+      stdoutCallback(Buffer.from('more'));
+      expect(mockChild.kill).toHaveBeenCalledTimes(1);
+
+      const closeCallback = mockChild.on.mock.calls.find((call: any) => call[0] === 'close')[1];
+      closeCallback(null);
+
+      await expect(promise).resolves.toEqual({
+        exitCode: null,
+        stdout: '0123456789',
+        stderr: '',
+        outputLimitHit: true
+      });
+    });
+
+    it('does not hand its time limit to Node, which would signal the child twice', () => {
+      spawnWithOutput('echo', ['x'], { timeout: 5000, maxBuffer: 10 });
+
+      const passed = mockSpawn.mock.calls[0]![2] as Record<string, unknown>;
+      expect('timeout' in passed).toBe(false);
+      expect('maxBuffer' in passed).toBe(false);
+    });
+
+    it('stops escalating once a timed-out child has exited', async () => {
+      vi.useFakeTimers();
+
+      const promise = spawnWithOutput('sleep', ['10'], { timeout: 1000 });
+      vi.advanceTimersByTime(1001);
+      await expect(promise).rejects.toMatchObject({ code: 'SPAWN_TIMEOUT' });
+      expect(mockChild.kill).toHaveBeenCalledTimes(1);
+
+      const closeCallback = mockChild.on.mock.calls.find((call: any) => call[0] === 'close')[1];
+      closeCallback(null);
+      vi.advanceTimersByTime(10_000);
+      expect(mockChild.kill).toHaveBeenCalledTimes(1);
+
+      vi.useRealTimers();
+    });
+
+    it('leaves no timer running once the process has ended', async () => {
+      vi.useFakeTimers();
+
+      const promise = spawnWithOutput('echo', ['fast'], { timeout: 5000 });
+      const closeCallback = mockChild.on.mock.calls.find((call: any) => call[0] === 'close')[1];
+      closeCallback(0);
+      await promise;
+
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(10_000);
+      expect(mockChild.kill).not.toHaveBeenCalled();
 
       vi.useRealTimers();
     });

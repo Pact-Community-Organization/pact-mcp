@@ -1,25 +1,35 @@
 /**
  * @fileoverview Lightweight public-API extractor for .pact modules
- * @description Extracts top-level symbols (module, implements, defun, defcap,
- *              defpact, defschema, deftable) from a .pact source string using
- *              balanced-paren scanning. Not a full parser; handles the 95%
- *              case. Known limitations documented in README.
+ * @description Extracts the declarations of a module or interface (the
+ *              module itself, implements, defun, defcap, defpact, defconst,
+ *              defschema, deftable) from a .pact source string using
+ *              balanced-paren scanning. Not a full parser.
  */
+
+import { createLineIndex } from './positions.js';
 
 export type SymbolKind =
   | 'module'
+  | 'interface'
   | 'implements'
   | 'defun'
   | 'defcap'
   | 'defpact'
+  | 'defconst'
   | 'defschema'
   | 'deftable';
 
 export interface PactSymbol {
   kind: SymbolKind;
   name: string;
-  /** Source-span of the declaration (first non-empty line of the form, trimmed). */
+  /**
+   * The declaration only — what a caller depends on: name, parameter and
+   * return types, schema fields, a table's schema, a module's governance.
+   * Never the body or the documentation.
+   */
   signature: string;
+  /** The whole form, whitespace-normalised: differs when anything changed. */
+  form: string;
   /** 1-based line number where the form begins. */
   line: number;
 }
@@ -35,6 +45,7 @@ const KINDS_INSIDE_MODULE = new Set<SymbolKind>([
   'defun',
   'defcap',
   'defpact',
+  'defconst',
   'defschema',
   'deftable'
 ]);
@@ -61,6 +72,7 @@ export function extractInterface(source: string): InterfaceExtraction {
   // literals replaced with spaces so paren depth tracking isn't fooled.
   const scrubbed = scrub(source);
 
+  const lineAt = createLineIndex(source);
   let depth = 0;
   let moduleDepth: number | null = null; // depth where we entered module body
   const len = scrubbed.length;
@@ -76,7 +88,7 @@ export function extractInterface(source: string): InterfaceExtraction {
       while (j < len && !/[\s()]/.test(scrubbed[j]!)) j++;
       const head = scrubbed.slice(tokenStart, j);
 
-      const lineNumber = lineOf(source, i);
+      const lineNumber = lineAt(i);
 
       // Read the next token = name (if any).
       let k = j;
@@ -89,13 +101,13 @@ export function extractInterface(source: string): InterfaceExtraction {
       const colonIdx = rawName.indexOf(':');
       const name = colonIdx >= 0 ? rawName.slice(0, colonIdx) : rawName;
 
-      if (depth === 0 && head === 'module') {
+      if (depth === 0 && (head === 'module' || head === 'interface')) {
         moduleName = name || null;
         moduleDepth = depth + 1;
         symbols.push({
-          kind: 'module',
+          kind: head,
           name: name || '<anonymous>',
-          signature: extractSignature(source, i, scrubbed),
+          ...declarationOf(head, rawName, source, scrubbed, i, k),
           line: lineNumber
         });
       } else if (
@@ -112,7 +124,7 @@ export function extractInterface(source: string): InterfaceExtraction {
           symbols.push({
             kind,
             name,
-            signature: extractSignature(source, i, scrubbed),
+            ...declarationOf(kind, rawName, source, scrubbed, i, k),
             line: lineNumber
           });
         }
@@ -137,38 +149,77 @@ export function extractInterface(source: string): InterfaceExtraction {
   return { moduleName, symbols, parseWarnings: warnings };
 }
 
-/**
- * Extract a readable signature span from the open paren.
- * Walks balanced parens (using the scrubbed source so comments/strings don't
- * confuse depth tracking) and returns the full form with newlines collapsed
- * to single spaces. Capped at 240 characters.
- */
-function extractSignature(source: string, openIdx: number, scrubbed: string): string {
-  const MAX = 240;
+/** Index just past the `)` that closes the form opened at `openIdx`. */
+function formEnd(scrubbed: string, openIdx: number): number {
   let depth = 0;
-  let end = openIdx;
-  for (let i = openIdx; i < source.length; i++) {
+  for (let i = openIdx; i < scrubbed.length; i++) {
     const c = scrubbed[i];
     if (c === '(') depth++;
     else if (c === ')') {
       depth--;
-      if (depth === 0) {
-        end = i + 1;
-        break;
-      }
+      if (depth === 0) return i + 1;
     }
-    end = i + 1;
   }
-  const raw = source.slice(openIdx, end).replace(/\s+/g, ' ').trim();
-  return raw.length > MAX ? raw.slice(0, MAX) + '…' : raw;
+  return scrubbed.length;
 }
 
-function lineOf(source: string, index: number): number {
-  let line = 1;
-  for (let i = 0; i < index && i < source.length; i++) {
-    if (source[i] === '\n') line++;
+const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * Split a form into its declaration (`signature`) and its whole text
+ * (`form`).
+ *
+ * A signature that included the body made every implementation or
+ * documentation edit look like an interface change. What is compared is
+ * what a caller can observe:
+ *
+ *   defun / defcap / defpact   name, return type, parameter list
+ *   defconst                   name and type (not the value)
+ *   defschema                  name and fields
+ *   deftable                   name and schema
+ *   module / interface         name (and, for a module, its governance)
+ *   implements                 the interface named
+ *
+ * Structure is read from the scrubbed text, where comments and strings are
+ * blank, so a docstring can never be mistaken for a parameter list.
+ */
+function declarationOf(
+  kind: SymbolKind,
+  rawName: string,
+  source: string,
+  scrubbed: string,
+  openIdx: number,
+  afterName: number
+): { signature: string; form: string } {
+  const end = formEnd(scrubbed, openIdx);
+  const form = squash(source.slice(openIdx, end));
+  let rest = '';
+
+  if (kind === 'defun' || kind === 'defcap' || kind === 'defpact') {
+    let p = afterName;
+    while (p < end && /\s/.test(scrubbed[p]!)) p++;
+    if (scrubbed[p] === '(') {
+      const paramsEnd = formEnd(scrubbed, p);
+      rest = ' (' + squash(scrubbed.slice(p + 1, paramsEnd - 1)) + ')';
+    }
+  } else if (kind === 'defschema' || kind === 'deftable') {
+    // Everything after the name except annotations; strings are already blank.
+    rest = squash(
+      scrubbed
+        .slice(afterName, end - 1)
+        .replace(/@model\s*\[[^\]]*\]/g, ' ')
+        .replace(/@[A-Za-z]+/g, ' ')
+    );
+    rest = rest.length > 0 ? ' ' + rest : '';
+  } else if (kind === 'module') {
+    // Governance is a capability name or a keyset name in a string, so it
+    // is read from the source: in the scrubbed text a string is blank.
+    const gov = /^\s*("(?:[^"\\\n]|\\.){0,200}"|[^\s()"]{1,200})/.exec(
+      source.slice(afterName, Math.min(end, afterName + 400))
+    );
+    rest = gov ? ' ' + gov[1] : '';
   }
-  return line;
+  return { signature: `(${kind} ${rawName}${rest})`, form };
 }
 
 /**

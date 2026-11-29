@@ -69,7 +69,8 @@ export function resolveInsideWorkspace(workspaceRoot: string, userPath: string):
       } catch {
         throw new McpToolError(
           'FILE_PATH_INVALID',
-          `Cannot validate path '${userPath}': ${error}`,
+          // The system's own message names the absolute path it tried.
+          `Cannot validate path '${userPath}': ${describeFsError(error)}`,
           false
         );
       }
@@ -77,10 +78,17 @@ export function resolveInsideWorkspace(workspaceRoot: string, userPath: string):
     
     throw new McpToolError(
       'FILE_RESOLUTION_ERROR',
-      `Path resolution failed for '${userPath}': ${error}`,
+      `Path resolution failed for '${userPath}': ${describeFsError(error)}`,
       false
     );
   }
+}
+
+/** An error's code (ENOENT, EACCES, …) without the path the system adds. */
+function describeFsError(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === 'string') return code;
+  return error instanceof Error ? error.name : 'unreadable';
 }
 
 /**

@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import { testHome } from './vitest.test-home';
 
 // Vitest workspace configuration for the MCP monorepo
 // Coverage thresholds enforce security baseline quality
@@ -6,6 +7,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    env: { HOME: testHome },
     coverage: {
       provider: 'v8',
       reporter: ['text', 'lcov', 'html'],

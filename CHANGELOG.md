@@ -7,6 +7,187 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+`mcp-pact` 0.4.0 · `mcp-chainweb` 0.4.0 · `mcp-shared` 1.2.0
+
+This round started from one question: do the tools work on real input? Each
+was run against the real pact binary (5.3, 5.4, 5.4.1), mainnet01, and a
+chainweb-node 3.2.1 devnet. What follows is what that found.
+
+### Fixed — `mcp-pact`
+- `pact_repl_run` reported **no expectations and no failures**, ever. Pact 5
+  prints nothing for a passing `expect` unless run with `--trace`, and prints
+  failures as `FAILURE:`, which the parser's `\bFAIL\b` never matched. The
+  result was right only because of the exit code. The file is now run with
+  `--trace` and the result carries `expectations: { total, passed, failed }`
+  and `failures: [{ file, line, message }]` (1-based lines).
+- `pact_gas_estimate` found **no measurements** in real output: pact prints a
+  printed string with its quotes, which none of the patterns allowed, and a
+  bare `(env-gas)` prints nothing without `--trace`. A reading is now any
+  top-level `(env-gas)`, labelled with the call it measured, including
+  readings in loaded files; an integer that is not the value of `(env-gas)`
+  is not counted.
+- `pact_module_scan` reported traps written in **comments and docstrings**,
+  and counted `(+ [1 2] [3 4])` as four arguments. Rules now run on source
+  with comments and string contents blanked.
+- `pact_module_scan` flagged `(update-balance ...)` inside `try` as the DML
+  `update`.
+- `pact_interface_diff` compared whole forms, so **any body or docstring
+  edit was a "breaking change"**, and a change past the first 240 characters
+  of a form was not seen at all. It now compares declarations only and
+  reports body-only changes separately (`implementationChanged`).
+- A workspace under a directory whose name contains `(`, `[`, `~`, … could
+  not run anything (`Argument contains shell metacharacters`). pact is now
+  given the workspace-relative path, which also keeps the machine's absolute
+  paths out of every result.
+
+### Changed — `mcp-pact`
+- **BREAKING** result shapes: `pact_repl_run` (`expectations` is now counts;
+  `failures` are objects; `gasUsed` and `stderr` are gone, `error` and
+  `warnings` are new), `pact_repl_run_many` (per-file counts and failures
+  instead of raw stdout; `summary.notRun` and `summary.expectations`),
+  `pact_gas_estimate` (`maxGas`, `overLimit`, per-reading `file`/`line`),
+  `pact_interface_diff` (`unchanged` list → `unchangedCount`;
+  `implementationChanged`).
+- **BREAKING** `pact_module_scan`: `NON_BINARY_PLUS` is now
+  `NON_BINARY_OPERATOR` and covers `+ - * / and or`. `ENFORCE_DB_READ` is
+  `medium`, not `critical`: it is allowed on KDA-CE chainweb-node 3.1+ and
+  the old message ("will fail on chainweb") was wrong there. A scan with only
+  such findings is no longer an error result.
+- `pact_module_scan` asks pact itself about native shadowing
+  (`pact --check-shadowing`), which knows every native, and falls back to the
+  old nine-name list without a binary (`shadowCheck`). A binding named like a
+  REPL-only native (`expect`, `print`, …) is reported as `medium`: pact 5.4
+  loads such a module, and on mainnet01 `(let ((expect 1)) expect)` evaluates
+  while `(let ((take 1)) take)` does not (both measured).
+- A file pact cannot parse fails the scan (`parseError`).
+- A `.repl` file that runs no expectations succeeds with a warning.
+- Large output is reduced to what the file printed; `verbose: true` returns
+  the full trace.
+
+- `pact_module_scan` could be stalled by a file: several rules re-walked
+  the source for every match (2 MB of `(+ ` cost on the order of 10¹¹
+  steps). The rules now read each form's top level through a bracket table
+  and are linear. The gas parser no longer runs backtracking patterns over
+  what a file prints.
+- `pact_module_scan` missed `(defcap GOV:bool () true)` and
+  `(enforce (= x (pact-id)) …)`.
+- `pact_interface_diff` did not see a change of keyset governance
+  (`(module m "ks1"` → `"ks2"`).
+- An error that was not raised on purpose reached the client as raw text.
+  Every failure is now `{ error: { code, message, retryable } }`, sanitized.
+
+### Added — `mcp-pact`
+- `pact_module_scan`: `UNREADABLE_CHARACTER` — a file holding a character
+  outside Latin-1 fails the scan. The scanner vouches only for source it is
+  certain to read exactly as the interpreter does.
+- `pact_module_scan`: `GOVERNANCE_ALWAYS_TRUE`, `DEPRECATED_GUARD`.
+- `pact_interface_diff`: `defconst`, and `interface` files.
+- `timeoutMs` on `pact_repl_run`, `pact_repl_run_many`, `pact_gas_estimate`.
+
+### Fixed — `mcp-chainweb`
+- **A single-field object named `time`, `int` or `decimal` was destroyed**:
+  `{"time": (time "...")}` came back as the string `"[object Object]"`
+  (measured on mainnet01). A type wrapper is now recognised by its key *and* a
+  scalar payload.
+- `chainweb_deploy_module` and `chainweb_continue_pact` could **never submit
+  to a real node**. With `sigs` they rebuilt the transaction — new creation
+  time, new nonce, new hash — so the caller's signature was for a different
+  transaction. The mock accepted any signature, so the tests passed.
+- `chainweb_spv_proof` treated a node's ordinary "not yet" answer
+  (`SPV target not reachable … Chainweb instance is too young`) as an error.
+  It is now `ready: false`.
+- Results **dropped events and defpact state**. `chainweb_local` and
+  `chainweb_poll` now return `events` and `continuation` (`pactId`, `step`,
+  `stepCount`, `targetChainId`, `yield`) — without the latter a cross-chain
+  transfer could not be continued from the tool's own output.
+- **Only failures were sanitized.** A successful read — the channel an
+  attacker actually controls — reached the model untouched. Every result is
+  now sanitized, object keys included, and one that was altered carries
+  `sanitized: true`. `unsignedTx` is exempt and always byte-exact: its hash
+  commits to its `cmd`.
+- A devnet on any port other than 8081–8083 could not be used at all. The
+  `devnet` profile now accepts any plain-HTTP origin on this machine.
+- A node that accepted a connection and never answered held the tool call
+  open for ever. Requests now time out after 30 s (`NETWORK_TIMEOUT`), and a
+  refused connection names its cause instead of `fetch failed`.
+- `chainweb_info` listed chain ids in the node's arbitrary order.
+
+- The `devnet` profile, which may submit, accepted any network id. Pointed
+  at a local port forwarding to a public node, with that network's id, it
+  would have submitted there. It now refuses a public network id at startup.
+- `chainweb_poll` reported a node that could not be reached as `pending`,
+  and one request could outlive the whole wait. An unreachable node is now
+  an error, and each request is bounded by the time left.
+- A node answering JSON `null`, or an impossible block time, threw an
+  unshaped exception.
+
+### Changed — `mcp-chainweb`
+- **BREAKING** `chainweb_deploy_module` and `chainweb_continue_pact` no
+  longer take `sigs` and never submit. They build, simulate and return
+  `unsignedTx: { cmd, hash }`; sign the hash and submit with `chainweb_send`.
+  `deployed` / `submitted` / `requestKey` are gone from their results, as are
+  the `module.ns` and `module.keysetRef` inputs, which were accepted and
+  ignored.
+- `chainweb_send` refuses a transaction built for another network or chain
+  before contacting the node (`TX_NETWORK_MISMATCH`, `TX_CHAIN_MISMATCH`).
+- `chainweb_poll` waits 45 s by default (was 120 s): most MCP clients drop a
+  tool call at 60 s, result and all.
+- A refusal is returned as `{ error: { code, message, retryable } }`.
+- `logs` (a hash) is no longer part of results.
+- `PACT_COMMUNITY_WORKSPACE_ROOT` is documented as what it is for this
+  server: unused. The "refuses `/`" control the docs listed never existed.
+
+### Added — `mcp-chainweb`
+- `chainweb_local`: `returnUnsignedTx` returns the exact transaction that was
+  simulated, so any transaction — several signers, a separate gas payer — can
+  be built for external signing. Blocked on read-only profiles.
+- `gasPrice`, `ttl` and `creationTime` on every tool that builds a
+  transaction, and a warning when `creationTime` is more than a minute ahead
+  of the chain's latest block (a node refuses such a transaction at `/send`
+  although its simulation passed).
+- Server `instructions`: how the tools fit together, sent to the client once.
+- `tests/e2e/devnet-lane.test.ts` now proves the whole loop on a live devnet:
+  transfer, module deploy, table write and read, cross-chain transfer with
+  proof and continuation.
+
+### Fixed — `mcp-shared`
+- **The audit log's `inputHash` was not a hash.** It was base64 of the first
+  24 bytes of the arguments — reversible, against the documented "SHA-256,
+  never raw inputs". It is now SHA-256 (`hashInput`).
+- In permissive mode every environment variable of the launching shell was
+  written to the audit log, one line each, on every start: 96% of a real
+  day's log, and a record of the name of everything in the operator's
+  environment. Unknown variables are no longer logged.
+- `sanitizeToolOutput` trimmed and collapsed blank lines in text that held no
+  marker, altering source code and table data it had no reason to touch.
+  Clean text is now returned byte for byte.
+- `spawnWithOutput` left its timeout timer running after the child exited,
+  buffered output without limit, and never escalated past the first signal.
+  It now clears the timer, stops a child that prints more than 32 MiB
+  (`outputLimitHit`), kills one that ignores `SIGTERM`, and reports a timeout
+  as `SPAWN_TIMEOUT`.
+
+- `sanitizeToolOutput` left a marker without its partner in place: an
+  opening `<IMPORTANT>` that was never closed passed through.
+- `createAllowlistedFetch` followed redirects, so an allowed origin could
+  send a request, body included, to one that was not. Redirects are now an
+  error.
+- A path that could not be resolved was reported with the system's own
+  message, which names the absolute path.
+
+### Added — `mcp-shared`
+- `hashInput`, `sanitizeDeep`, and a default 30 s time limit in
+  `createAllowlistedFetch` (`timeoutMs`).
+
+### Tests
+- The pact stand-in replays output **recorded from the real binary**
+  (`tests/fixtures/capture.sh`); a live lane compares the recordings byte for
+  byte when pact is installed.
+- The mock node **verifies ED25519 signatures** as a node does, so a
+  build-sign-send test fails if the tool submits anything but what it handed
+  out.
+- Test runs no longer write to the audit log of whoever runs them.
+
 ### Changed
 - **BREAKING** — every tool is renamed from `<server>.<tool>` to `<server>_<tool>`
   (`pact.repl_run` -> `pact_repl_run`, `chainweb.local` -> `chainweb_local`, and so on

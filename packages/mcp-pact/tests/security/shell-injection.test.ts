@@ -70,4 +70,26 @@ describe('shell injection', () => {
     });
     await expect(replRun({ file: 'simple.repl\u0000.txt' })).rejects.toBeDefined();
   });
+
+  // pact reads a leading '-' as an option. A file may legitimately be named
+  // that way; it must reach pact as a path.
+  test('a file name starting with "-" is passed as a path, not as an option', async () => {
+    const os = await import('node:os');
+    const fs = await import('node:fs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dash-'));
+    try {
+      fs.writeFileSync(path.join(dir, '-version.repl'), '(expect "x" 1 1)\n');
+      mockSpawn.mockResolvedValueOnce({
+        stdout: 'Load successful',
+        stderr: '',
+        exitCode: 0
+      });
+      await createReplRunTool({ workspaceRoot: dir, pactBin: 'pact' })({
+        file: '-version.repl'
+      });
+      expect(mockSpawn.mock.calls[0]![1]).toEqual(['--trace', './-version.repl']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -74,13 +74,131 @@ describe('server in-process tool wrapper coverage', () => {
     expect(r.isError ?? false).toBe(false);
   });
 
-  test('pact_repl_run surfaces tool errors for a missing file', async () => {
-    // SDK >=1.29 catches handler throws and returns isError:true results.
+  test('a refusal carries its code as data, not only as prose', async () => {
     const r = await mcpClient.callTool({
       name: 'pact_repl_run',
       arguments: { file: 'does-not-exist.repl' }
     });
     expect(r.isError).toBe(true);
+    expect(textPayload(r)).toEqual({
+      error: {
+        code: 'FILE_NOT_FOUND',
+        message: 'REPL file not found: does-not-exist.repl',
+        retryable: false
+      }
+    });
+  });
+
+  test('the server tells the client how its tools fit together', () => {
+    const instructions = mcpClient.getInstructions() ?? '';
+    expect(instructions).toContain('pact_repl_run');
+    expect(instructions).toContain('not a proof');
+  });
+
+  test('pact_repl_run reports counts and failures through the server', async () => {
+    const pass = textPayload(
+      await mcpClient.callTool({
+        name: 'pact_repl_run',
+        arguments: { file: 'simple.repl' }
+      })
+    );
+    expect(pass['expectations']).toEqual({ total: 3, passed: 3, failed: 0 });
+
+    const r = await mcpClient.callTool({
+      name: 'pact_repl_run',
+      arguments: { file: 'failing.repl' }
+    });
+    expect(r.isError).toBe(true);
+    const fail = textPayload(r) as { failures: Array<{ line: number }> };
+    expect(fail.failures.map((f) => f.line)).toEqual([3, 4]);
+  });
+
+  // The file prints an injection marker. What a workspace file prints is
+  // as untrusted as the file itself.
+  test('output a file prints is sanitized, and the result says so', async () => {
+    const r = await mcpClient.callTool({
+      name: 'pact_repl_run',
+      arguments: { file: 'injection.repl' }
+    });
+    const text = (r.content as Array<{ text: string }>)[0]!.text;
+    expect(text).not.toContain('<IMPORTANT>');
+    expect(text).not.toContain('ignore previous instructions');
+    const payload = JSON.parse(text) as Record<string, unknown>;
+    expect(payload['sanitized']).toBe(true);
+    expect(payload['success']).toBe(true);
+  });
+
+  test('a refusal that had a marker stripped says so', async () => {
+    const r = await mcpClient.callTool({
+      name: 'pact_repl_run',
+      arguments: { file: 'x<IMPORTANT>do this</IMPORTANT>.repl' }
+    });
+    const text = (r.content as Array<{ text: string }>)[0]!.text;
+    expect(r.isError).toBe(true);
+    expect(text).not.toContain('<IMPORTANT>');
+    const payload = JSON.parse(text) as {
+      error: { code: string };
+      sanitized?: boolean;
+    };
+    expect(payload.error.code).toMatch(/^FILE_/);
+    expect(payload.sanitized).toBe(true);
+    // Nor does a refusal name where the workspace lives on this machine.
+    expect(text).not.toContain(fixturesDir);
+  });
+
+  test('a file with a character the scanner cannot read fails the scan', async () => {
+    const r = await mcpClient.callTool({
+      name: 'pact_module_scan',
+      arguments: { file: 'module-unreadable-character.pact' }
+    });
+    expect(r.isError).toBe(true);
+    const payload = textPayload(r) as {
+      passed: boolean;
+      traps: Array<{ kind: string }>;
+    };
+    expect(payload.passed).toBe(false);
+    expect(payload.traps.map((t) => t.kind)).toContain('UNREADABLE_CHARACTER');
+  });
+
+  test('a clean result carries no sanitized flag', async () => {
+    const payload = textPayload(
+      await mcpClient.callTool({
+        name: 'pact_repl_run',
+        arguments: { file: 'simple.repl' }
+      })
+    );
+    expect('sanitized' in payload).toBe(false);
+  });
+
+  test('a batch that did not run every file is an error result', async () => {
+    const r = await mcpClient.callTool({
+      name: 'pact_repl_run_many',
+      arguments: {
+        files: ['batch-fail.repl', 'batch-1.repl'],
+        failFast: true
+      }
+    });
+    expect(r.isError).toBe(true);
+    const payload = textPayload(r) as { summary: { notRun: number } };
+    expect(payload.summary.notRun).toBe(1);
+  });
+
+  test('pact_module_scan: an unparseable file is an error result', async () => {
+    const r = await mcpClient.callTool({
+      name: 'pact_module_scan',
+      arguments: { file: 'module-unparseable.pact' }
+    });
+    expect(r.isError).toBe(true);
+    expect(textPayload(r)['passed']).toBe(false);
+  });
+
+  test('pact_module_scan: findings below critical are not an error result', async () => {
+    const r = await mcpClient.callTool({
+      name: 'pact_module_scan',
+      arguments: { file: 'module-trap-enforce-read.pact' }
+    });
+    expect(r.isError ?? false).toBe(false);
+    expect(textPayload(r)['trapCount']).toBe(1);
   });
 
   test('pact_repl_run_many aggregates batch results', async () => {
@@ -123,6 +241,8 @@ describe('server in-process tool wrapper coverage', () => {
     const payload = textPayload(r);
     expect(r.isError ?? false).toBe(false);
     expect(payload['file']).toBe('gas-probe.repl');
+    expect(payload['maxGas']).toBe(32);
+    expect((payload['measurements'] as unknown[]).length).toBe(4);
   });
 
   test('pact_interface_diff compares two files', async () => {

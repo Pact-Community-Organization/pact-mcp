@@ -7,11 +7,11 @@ This package implements the security controls that every pact-mcp server shares 
 ## Features
 
 - ✅ **Root refusal** - Prevents execution as root user
-- ✅ **Audit logging** - All tool invocations logged with SHA-256 input hashing  
-- ✅ **Input sanitization** - Removes prompt injection markers from outputs
+- ✅ **Audit logging** - All tool invocations logged with a SHA-256 of their arguments (`hashInput`), never the arguments
+- ✅ **Output sanitization** - Removes prompt injection markers from tool results (`sanitizeToolOutput`, `sanitizeDeep`) and reports whether anything was changed
 - ✅ **Tool schema verification** - Detects schema drift via `tools.lock.json`
 - ✅ **Environment allowlist** - Validates and restricts environment variables
-- ✅ **Network controls** - Allowlisted fetch wrapper prevents unauthorized requests
+- ✅ **Network controls** - Allowlisted fetch wrapper prevents unauthorized requests and gives every request a time limit
 - ✅ **Filesystem guards** - Prevents path traversal and symlink escapes
 - ✅ **Safe process spawning** - Blocks shell injection and validates arguments
 - ✅ **Structured errors** - Type-safe error handling with sanitization support

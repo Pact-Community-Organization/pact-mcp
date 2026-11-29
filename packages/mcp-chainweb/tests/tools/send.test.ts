@@ -87,4 +87,40 @@ describe('chainweb_send', () => {
     mock.patch('send', undefined);
     mock.patch('local', undefined);
   });
+
+  // A command names its own network and chain; sending it elsewhere can
+  // only fail, with a node error that does not say why.
+  test('refuses a transaction built for another chain, before any request', async () => {
+    const before = mock.requests.length;
+    const tool = createSendTool({ client: makeClient() });
+    await expect(
+      tool({ chainId: '5', signedTx: SIGNED_TX })
+    ).rejects.toMatchObject({
+      code: 'TX_CHAIN_MISMATCH',
+      message: expect.stringContaining('chain 0')
+    });
+    expect(mock.requests.length).toBe(before);
+  });
+
+  test('refuses a transaction built for another network, before any request', async () => {
+    const before = mock.requests.length;
+    const tool = createSendTool({ client: makeClient() });
+    await expect(
+      tool({
+        chainId: '0',
+        signedTx: {
+          ...SIGNED_TX,
+          cmd: SIGNED_TX.cmd.replace('"development"', '"mainnet01"')
+        }
+      })
+    ).rejects.toMatchObject({ code: 'TX_NETWORK_MISMATCH' });
+    expect(mock.requests.length).toBe(before);
+  });
+
+  test('refuses a cmd that is not a Pact command', async () => {
+    const tool = createSendTool({ client: makeClient() });
+    await expect(
+      tool({ chainId: '0', signedTx: { ...SIGNED_TX, cmd: 'not json' } })
+    ).rejects.toMatchObject({ code: 'INVALID_TX' });
+  });
 });
