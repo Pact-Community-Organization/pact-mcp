@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { McpToolError } from './errors.js';
 
 /**
@@ -135,7 +136,7 @@ export function verifyToolsLock(
     }
 
     // Canonicalize current schema and compute hash
-    const canonicalSchema = canonicalizeSchema(toolConfig.inputSchema);
+    const canonicalSchema = canonicalizeSchema(declaredSchema(toolConfig.inputSchema));
     const currentHash = hashSchema(canonicalSchema);
 
     if (currentHash !== lockEntry.hash) {
@@ -160,6 +161,53 @@ export function verifyToolsLock(
       );
     }
   }
+}
+
+/**
+ * What a tool declares to a client: its input as JSON Schema.
+ *
+ * The lock exists to notice when that declaration changes. It used to hash
+ * the zod objects themselves — their own enumerable properties — which is an
+ * accident of how one zod version lays out its internals: it missed
+ * descriptions, it changed when zod did, and from zod 4.6 on it was nearly
+ * empty (no limits or patterns; two different tools hashed alike) and
+ * changed once a schema had been used. The JSON Schema is the thing a client is actually
+ * shown, and it is the same before and after use.
+ *
+ * Accepts what servers register: a raw shape (`{ field: zodType }`) or a zod
+ * schema. Anything else is taken to be JSON Schema already.
+ */
+function declaredSchema(inputSchema: object): unknown {
+  const isZod = (v: unknown): v is z.ZodType =>
+    typeof v === 'object' && v !== null && '_zod' in v;
+  let schema: z.ZodType;
+  if (isZod(inputSchema)) {
+    schema = inputSchema;
+  } else if (Object.values(inputSchema).every(isZod)) {
+    schema = z.object(inputSchema as z.ZodRawShape);
+  } else {
+    return inputSchema;
+  }
+  return sortRequired(
+    z.toJSONSchema(schema, { unrepresentable: 'any', io: 'input' })
+  );
+}
+
+/**
+ * `required` lists field names in declaration order; the order means
+ * nothing, so it is sorted and reordering fields is not a drift.
+ */
+function sortRequired(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(sortRequired);
+  if (!node || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) {
+    out[k] =
+      k === 'required' && Array.isArray(v) && v.every((x) => typeof x === 'string')
+        ? [...(v as string[])].sort()
+        : sortRequired(v);
+  }
+  return out;
 }
 
 /**
@@ -219,7 +267,7 @@ export function generateToolsLockEntry(
   const toolEntries: Record<string, ToolLockEntry> = {};
   
   for (const [toolName, toolConfig] of Object.entries(tools)) {
-    const canonicalSchema = canonicalizeSchema(toolConfig.inputSchema);
+    const canonicalSchema = canonicalizeSchema(declaredSchema(toolConfig.inputSchema));
     const hash = hashSchema(canonicalSchema);
     
     toolEntries[toolName] = {

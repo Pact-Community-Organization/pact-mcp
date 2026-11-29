@@ -52,6 +52,10 @@ Each audit entry contains:
 
 ### 🔧 Tool Schema Locking
 
+Each tool's input is locked as the JSON Schema a client is shown — names,
+types, limits, patterns, defaults and descriptions. A server refuses to start
+when what it would declare differs from what is locked.
+
 `tools.lock.json` format:
 ```json
 {
