@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
 `mcp-pact` 0.4.0 · `mcp-chainweb` 0.4.0 · `mcp-shared` 1.2.0
 
 This round started from one question: do the tools work on real input? Each
@@ -283,21 +285,7 @@ The packed 0.4.0 was installed in a clean directory and run over 113 real
   or annotations. All lockfiles are regenerated; one supplied through
   `PACT_COMMUNITY_TOOLS_LOCKFILE` has to be regenerated too.
 
-### Changed
-- **BREAKING** — every tool is renamed from `<server>.<tool>` to `<server>_<tool>`
-  (`pact.repl_run` -> `pact_repl_run`, `chainweb.local` -> `chainweb_local`, and so on
-  across all 33 tools). The Anthropic API requires tool names to match
-  `^[a-zA-Z0-9_-]{1,64}$`, which excludes `.`; a client forwarding the old definitions
-  had its request rejected, so **no tool of the server loaded at all**. Clients discover
-  tools dynamically and need no configuration change, but any saved prompt or script that
-  names a tool explicitly must be updated. (#50)
-
-### Fixed
-- `mcp-pact`: the `pact` subprocess is now guaranteed a UTF-8 locale. MCP clients commonly
-  launch servers with a minimal environment where `LANG`/`LC_ALL` are unset, leaving the
-  GHC-compiled `pact` binary in the C locale — one non-ASCII byte in a `.pact`/`.repl` file
-  then aborted the whole load with `hGetContents: invalid argument`. A locale the caller
-  already set to UTF-8 is honoured; anything else is replaced with `C.UTF-8`. (#51)
+### Fixed — found after 0.3.0, on real nodes
 - `mcp-chainweb` (0.3.1): six of the eleven tools failed against every real node —
   devnet included — while the test suite was green, because the test mock answered in a
   shape no node uses. All measured against chainweb-node 3.2 (mainnet01 and a local
@@ -326,12 +314,32 @@ The packed 0.4.0 was installed in a clean directory and run over 113 real
   - `chainweb_send` now includes the node's own error in `PREFLIGHT_FAILED`.
   - The test mock now applies the preflight envelope and rejects null signatures as a
     node does, and the parser is pinned by response bodies captured from mainnet01.
+
+## [0.3.0] - 2026-07-28
+
+### Changed
+- **BREAKING** — every tool is renamed from `<server>.<tool>` to `<server>_<tool>`
+  (`pact.repl_run` -> `pact_repl_run`, `chainweb.local` -> `chainweb_local`, and so on
+  across all 33 tools). The Anthropic API requires tool names to match
+  `^[a-zA-Z0-9_-]{1,64}$`, which excludes `.`; a client forwarding the old definitions
+  had its request rejected, so **no tool of the server loaded at all**. Clients discover
+  tools dynamically and need no configuration change, but any saved prompt or script that
+  names a tool explicitly must be updated. (#50)
+
+### Fixed
+- `mcp-pact`: the `pact` subprocess is now guaranteed a UTF-8 locale. MCP clients commonly
+  launch servers with a minimal environment where `LANG`/`LC_ALL` are unset, leaving the
+  GHC-compiled `pact` binary in the C locale — one non-ASCII byte in a `.pact`/`.repl` file
+  then aborted the whole load with `hGetContents: invalid argument`. A locale the caller
+  already set to UTF-8 is honoured; anything else is replaced with `C.UTF-8`. (#51)
 - `mcp-chainweb` (0.2.3): `testnet06` default endpoint updated to `api.testnet.chainweb-community.org` (old `api.testnet.chainweb.com` deprecated).
 
 ### Added
 - `mcp-shared`: `verifyToolsLock` now rejects any tool name outside
   `^[a-zA-Z0-9_-]{1,64}$` at server startup with `TOOL_NAME_INVALID`, so an invalid name
   fails loudly instead of silently producing a server with no usable tools.
+
+## [0.2.2] - 2026-07-03
 
 ### Changed
 - Curated the published surface for community launch: `mcp-pact` and

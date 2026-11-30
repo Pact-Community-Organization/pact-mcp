@@ -92,6 +92,12 @@ Reading and plain simulation work on every profile.
   tool's schema never reach the tool: the MCP layer answers them, also with
   `isError` set, as plain text beginning
   `MCP error -32602: Input validation error`.
+- `chainweb_keys` asks the node to walk the whole table and returns the
+  first `limit` keys. On a table with a long history that can take a node
+  many seconds (measured: 11–13 s for the first listing of
+  `coin.coin-table` on a devnet 1.5 million blocks old, 0.4 s for the
+  next), and the node is busy meanwhile. Prefer `chainweb_read_table` when
+  you know the key.
 - `chainweb_poll` waits 45 s by default, under the 60 s most MCP clients
   allow a tool call. `complete: false` means some transactions are still
   pending: call again.

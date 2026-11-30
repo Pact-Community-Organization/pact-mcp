@@ -157,7 +157,7 @@ describeIf('devnet e2e lane (opt-in)', () => {
     if (client) await client.close();
   });
 
-  test('read path: info, chain time, local, keys, read_table', async () => {
+  test('read path: info, chain time, local, read_table', async () => {
     const info = await call('chainweb_info', {});
     expect(info['networkId']).toBe(networkId);
     expect(info['chainIds'][0]).toBe('0');
@@ -176,14 +176,10 @@ describeIf('devnet e2e lane (opt-in)', () => {
     });
     expect(shaped['result']).toEqual({ time: '2026-01-01T00:00:00Z' });
 
-    const keys = await call('chainweb_keys', {
-      chainId: '0',
-      module: 'coin',
-      table: 'coin-table',
-      limit: 10
-    });
-    expect(Array.isArray(keys['keys'])).toBe(true);
-    expect(typeof keys['hasMore']).toBe('boolean');
+    // chainweb_keys is exercised further down, on the table this lane
+    // creates. Listing the keys of coin.coin-table here cost a long-running
+    // devnet over ten seconds per chain and left its node too busy to mine
+    // the transactions that follow: a key listing walks the whole table.
 
     const missing = await call('chainweb_read_table', {
       chainId: '0',
