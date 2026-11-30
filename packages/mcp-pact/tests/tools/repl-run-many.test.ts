@@ -76,7 +76,8 @@ describe('pact_repl_run_many', () => {
     replayRecordings();
     const p = (await make()({ files: ['broken.repl'] })).content[0]!;
     expect(p.results[0]!.ok).toBe(false);
-    expect(p.results[0]!.error).toContain('too many arguments');
+    expect(p.results[0]!.interpreterError).toContain('too many arguments');
+    expect(p.results[0]).not.toHaveProperty('error');
   });
 
   test('failFast stops at the first failure and counts the rest as not run', async () => {
@@ -168,8 +169,10 @@ describe('pact_repl_run_many', () => {
     expect(p.results[0]).toMatchObject({
       ok: false,
       exitCode: null,
-      error: expect.stringContaining('ENOENT')
+      runError: expect.stringContaining('ENOENT')
     });
+    expect(p.results[0]).not.toHaveProperty('error');
+    expect(p.results[0]).not.toHaveProperty('interpreterError');
     expect(p.results[1]!.ok).toBe(true);
     expect(p.summary).toMatchObject({ passed: 1, failed: 1 });
   });

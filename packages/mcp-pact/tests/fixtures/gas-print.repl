@@ -1,0 +1,82 @@
+;; Printed gas readings. A printed number is a reading when the source says
+;; its expression is (env-gas) -- not because of how the line is worded.
+(env-gasmodel "table")
+(env-gaslimit 150000)
+
+(env-gas 0)
+(map (+ 1) (enumerate 1 100))
+(print (format "GAS claim: {}" [(env-gas)]))
+(print (format "GAS transfer, 24 recipients (the cap): {}" [(env-gas)]))
+(print (format "gas: buy = {}" [(env-gas)]))
+(print (format "S6 transfer to a long account gas {}" [(env-gas)]))
+(print (format "S3 transfer alice => {} gas {}" [true (env-gas)]))
+(print (format "Gas: {}" [(env-gas)]))
+(print (format "its evaluation alone {}" [(env-gas)]))
+
+;; The reading is the (env-gas) value, whatever else the line holds.
+(print (format "WORST-CASE DRAW GAS (10 winners): {} of {}" [(env-gas) 150000]))
+(print (format "GAS claim: {} / {}" [(env-gas) 150000]))
+(print (format "gas: {}, limit: {}" [(env-gas) 150000]))
+(print (format "gas: {}, step: {}" [(env-gas) 2]))
+(print (format "step {} of {}, gas {}, chain {}" [1 10 (env-gas) 0]))
+
+;; Bound by the enclosing let.
+(let ((used (env-gas)))
+  (print (format "LET GAS: {} of 150000" [used]))
+  (expect "under budget" true (< used 150000)))
+(let* ((first:integer (env-gas))
+       (twice (* 2 first)))
+  (print (format "typed binding gas: {}" [first]))
+  (print (format "GAS doubled: {}" [twice])))
+(let ((g (env-gas)))
+  (let ((g 5))
+    (print (format "shadowed gas {} of {}" [g 9]))))
+
+;; Spread over lines, and with an escaped quote.
+(print
+  (format "multi {} line gas: {}"
+    ["a" (env-gas)]))
+(print (format "the \"quoted\" gas: {}" [(env-gas)]))
+
+;; Computed by the file: reported, and marked derived.
+(print (format "GAS per claim, two boards: {}" [[(env-gas) (env-gas)]]))
+(print (format "gas remaining: {}" [(- 150000 (env-gas))]))
+(env-data { "g": (env-gas) })
+(print (format "via data gas: {}" [(read-integer "g")]))
+
+;; Not readings. Those that mention gas are passed through as text.
+(print (format "gas limit: {}" [150000]))
+(print (format "gas price {}" [0.5]))
+(print (format "gas before {} after {}" [(+ 1 1) (+ 2 2)]))
+(print "batch gas, round 1 of 10")
+(print (format "round {}" [7]))
+(print (format "gasoline {}" [7]))
+
+;; A comma inside a string, an object or a nested list is not a separator.
+(print (format "GAS {}: {} of {}" ["alice, bob" (env-gas) 150000]))
+(print (format "GAS {} {}: {}" [{"a": 1, "b": 2} [1, 2] (env-gas)]))
+
+;; A value that holds the text following its placeholder: two readings of
+;; the line are possible, so none is taken.
+(print (format "{} gas {} x {}" ["1 gas 777 x" (env-gas) 5]))
+
+;; Characters outside the Basic Multilingual Plane earlier on the line.
+"🔴🔴🔴🔴🔴🔴🔴🔴" (print (format "GAS after emoji: {}" [(env-gas)])) (print (format "GAS after emoji: {}" [999999]))
+"🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴" (env-gas) (+ 1 999)
+
+;; A name is not followed back to what bound it: a parameter is not (env-gas).
+(let ((g (env-gas)))
+  (map (lambda (g) (print (format "GAS lambda: {}" [g]))) [99991]))
+(let ((g (env-gas)))
+  (map (lambda (g) (print (format "gas {} of {}" [g 150000]))) [99992]))
+
+;; Read only when the print form is plain ASCII and prints a single line.
+(print (format "GAS claim — {}" [(env-gas)]))
+(print (format "GAS {}: {}" ["two\nlines" (env-gas)]))
+
+;; A list of nothing but literals is a literal.
+(print (format "gas limit: {}" [[160000]]))
+
+;; Reset, call and reading kept on one line: each reading is labelled with
+;; the call before it on that line.
+(env-gas 0) (+ 1 2) (env-gas) (env-gas 0) (map (+ 1) [1 2]) (env-gas)

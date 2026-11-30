@@ -88,7 +88,10 @@ Reading and plain simulation work on every profile.
   failed is not returned for signing.
 - A refusal is `{ "error": { "code", "message", "retryable" } }` with
   `isError` set, e.g. `PROFILE_WRITE_BLOCKED`, `PREFLIGHT_FAILED`,
-  `TX_CHAIN_MISMATCH`, `NETWORK_TIMEOUT`.
+  `TX_CHAIN_MISMATCH`, `NETWORK_TIMEOUT`. Arguments that do not match a
+  tool's schema never reach the tool: the MCP layer answers them, also with
+  `isError` set, as plain text beginning
+  `MCP error -32602: Input validation error`.
 - `chainweb_poll` waits 45 s by default, under the 60 s most MCP clients
   allow a tool call. `complete: false` means some transactions are still
   pending: call again.

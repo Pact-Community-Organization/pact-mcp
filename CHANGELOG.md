@@ -13,6 +13,46 @@ This round started from one question: do the tools work on real input? Each
 was run against the real pact binary (5.3, 5.4, 5.4.1), mainnet01, and a
 chainweb-node 3.2.1 devnet. What follows is what that found.
 
+### Found on real projects, before release — `mcp-pact`
+The packed 0.4.0 was installed in a clean directory and run over 113 real
+`.repl` suites and 72 real modules. This is what came out of that.
+- `pact_gas_estimate` found **no readings in any real gas suite**. The two
+  printed shapes it knew were its own; suites print
+  `(print (format "GAS claim: {}" [(env-gas)]))`, bind the reading in a
+  `let` first, add the budget (`"…: {} of 150000"`), or print a list. A
+  printed reading is now read from the source: pact reports where a
+  printed line came from, and when the source there is a plain-ASCII
+  `(print (format "…" [...]))` printing one line, a `{}` whose expression
+  is `(env-gas)` is the reading, wherever it stands on the line. One value that is not a
+  literal, on a line the file labels `gas`, is reported as `derived` — a
+  name bound by a `let` included: names are not followed back. Any other
+  line that mentions gas is returned as text in `otherGasLines` and never
+  turned into a number. (Three other rules were tried first and dropped:
+  two read the wording and could take a limit or a step counter for the
+  reading; one followed a name to its `let` and vouched for a lambda
+  parameter of the same name.)
+- Positions pact reports are columns in characters; they were used as
+  UTF-16 offsets, so a character outside the Basic Multilingual Plane
+  earlier on a line moved every later reading on it to the wrong form.
+- `pact_gas_estimate` lists at most 500 readings (`measurementsTruncated`,
+  `measurementCount`); the maximum, the sum and `overLimit` cover every
+  reading looked up. A result that could not look a reading up — more
+  than 5,000 places one could come from, or output from a file that cannot
+  be read — says its numbers are incomplete (`positionLimitHit`,
+  `unreadSources`). A file printing several hundred thousand readings made the tool
+  fail with a stack overflow.
+- A reading that is only compared and never printed cannot be reported;
+  when a file yields no reading at all, the warning says so.
+- The interpreter error of a file that failed to load was returned as
+  `error`, the same key as the refusal object `{ error: { code, … } }`. A
+  caller checking for `error` could not tell a refused call from a suite
+  that is meant to fail. It is now `interpreterError` in `pact_repl_run`,
+  `pact_repl_run_many` and `pact_gas_estimate`; in a batch, a file whose
+  run itself failed (pact not started, or stopped at the time limit)
+  carries `runError`.
+- `UNREADABLE_CHARACTER` says how many such characters the file holds. It
+  is still one finding per file.
+
 ### Fixed — `mcp-pact`
 - `pact_repl_run` reported **no expectations and no failures**, ever. Pact 5
   prints nothing for a passing `expect` unless run with `--trace`, and prints

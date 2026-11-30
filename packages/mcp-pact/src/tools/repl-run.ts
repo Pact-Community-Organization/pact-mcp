@@ -66,8 +66,11 @@ export interface ReplRunResult {
   expectations: ExpectationCounts | null;
   /** Each failed expectation, with the 1-based line of the failing form. */
   failures: ReplFailure[];
-  /** Interpreter error (syntax, type, runtime) that stopped the load. */
-  error?: string;
+  /**
+   * Interpreter error (syntax, type, runtime) that stopped the load. Named
+   * apart from `error`, which is what a refused call returns.
+   */
+  interpreterError?: string;
   /** Things worth a second look that are not failures. */
   warnings?: string[];
   output: string;
@@ -129,7 +132,9 @@ export function createReplRunTool(config: ReplRunToolConfig) {
           durationMs: outcome.durationMs,
           expectations: outcome.summary.expectations,
           failures: outcome.summary.failures,
-          ...(outcome.error ? { error: capText(outcome.error) } : {}),
+          ...(outcome.error
+            ? { interpreterError: capText(outcome.error) }
+            : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
           output: selected.output,
           truncated: selected.truncated,
