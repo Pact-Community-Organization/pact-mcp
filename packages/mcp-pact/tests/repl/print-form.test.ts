@@ -29,6 +29,21 @@ describe('parsePrintFormat', () => {
     });
   });
 
+  // Splitting every argument on commas shifted the arguments by one, so
+  // the budget was read where the gas reading stood.
+  test('a comma inside a string, an object or a nested list is not a separator', () => {
+    expect(
+      parsePrintFormat(
+        '(print (format "GAS {}: {} of {}" ["alice, bob" (env-gas) 150000]))'
+      )!.args
+    ).toEqual(['"alice, bob"', '(env-gas)', '150000']);
+    expect(
+      parsePrintFormat(
+        '(print (format "{} {} {} {}" [{"a": 1, "b": 2},[1, 2] (at 0 [1,2]) x,y]))'
+      )!.args
+    ).toEqual(['{"a": 1, "b": 2}', '[1, 2]', '(at 0 [1,2])', 'x', 'y']);
+  });
+
   test('spread over lines, with comments', () => {
     expect(
       parsePrintFormat(
@@ -96,6 +111,17 @@ describe('locateValues', () => {
     expect(locateValues('GAS {} of {}', 'GAS 5')).toBeNull();
     expect(locateValues('a {} b', 'a 5 c')).toBeNull();
     expect(locateValues('a {} b', 'a b')).toBeNull();
+  });
+
+  // A value that holds the literal following its placeholder. The first
+  // placement of " gas " gives 777 for the second value; the last gives 32.
+  test('text the template fits in more than one way is refused', () => {
+    expect(locateValues('{} gas {} x {}', '1 gas 777 x gas 32 x 5')).toBeNull();
+    expect(locateValues('{} gas {}', '1 gas 2 gas 3')).toBeNull();
+    expect(locateValues('GAS {} {}: {}', 'GAS a b c: 5')).toBeNull();
+    // one way only
+    expect(values('{} gas {} x {}', '1 gas 32 x 5')).toEqual(['1', '32', '5']);
+    expect(values('GAS {} {}: {}', 'GAS a b: 5')).toEqual(['a', 'b', '5']);
   });
 
   test('two placeholders with nothing between them cannot be told apart', () => {

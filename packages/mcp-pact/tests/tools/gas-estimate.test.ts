@@ -5,6 +5,9 @@
  *               any other integer.
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, test, expect, beforeEach, vi } from 'vitest';
 import { createGasEstimateTool } from '../../src/tools/gas-estimate.js';
 import { fixturesDir, recorded } from '../fixtures/recorded.js';
@@ -79,34 +82,52 @@ describe('pact_gas_estimate', () => {
         { gas: 71, ...at(19) },
         { gas: 76, ...at(20) },
         { label: 'step 1 of 10', gas: 81, ...at(21) },
-        // bound to (env-gas) by the enclosing let, with and without a type
-        { label: 'LET', gas: 88, ...at(25) },
-        { label: 'typed binding', gas: 92, ...at(29) },
         // spread over three lines; an escaped quote in the template
         { label: 'multi a line', gas: 104, ...at(36) },
-        { label: 'the "quoted"', gas: 107, ...at(39) }
+        { label: 'the "quoted"', gas: 107, ...at(39) },
+        // a comma inside a string argument is not a separator: before, the
+        // arguments shifted by one and the budget was reported, hiding the
+        // reading
+        { label: 'alice, bob', gas: 141, ...at(56) },
+        // eight characters outside the BMP earlier on the line: pact counts
+        // them as one column each, a JavaScript string as two
+        { label: 'after emoji', gas: 164, ...at(64) },
+        {
+          label:
+            '"🔴🔴🔴🔴🔴🔴🔴🔴" (print (format "GAS after emoji: {}" [(env-gas)])) (print (format "GAS after emoji: {}" [999999]))',
+          gas: 171,
+          ...at(65)
+        }
       ]);
     });
 
     // The numbers the earlier, wording-based rule reported for these lines.
     test('a budget, a limit, a step or a chain id is never the reading', async () => {
       const gas = (await run('gas-print.repl')).measurements.map((m) => m.gas);
-      for (const not of [150_000, 2, 10, 1, 0, 9, 5]) expect(gas).not.toContain(not);
+      for (const not of [150_000, 2, 10, 1, 0, 9, 5, 777, 999_999, 1000, 99_992]) {
+        expect(gas).not.toContain(not);
+      }
     });
 
-    test('one computed value on a line labelled gas is reported as derived', async () => {
+    // A name is not followed back to what bound it. Scope cannot be read
+    // off the text: line 69 prints a lambda parameter called `g` inside a
+    // `let` that binds `g` to (env-gas), and its value is 99991.
+    test('one value that is not written as (env-gas) is reported as derived', async () => {
       const p = await run('gas-print.repl');
       expect(p.measurements.filter((m) => m.derived)).toEqual([
+        { label: 'LET', gas: 88, ...at(25), derived: true },
+        { label: 'typed binding', gas: 92, ...at(29), derived: true },
         { label: 'doubled', gas: 184, ...at(30), derived: true },
         { label: 'per claim, two boards [1 of 2]', gas: 111, ...at(42), derived: true },
         { label: 'per claim, two boards [2 of 2]', gas: 111, ...at(42), derived: true },
         { label: 'remaining', gas: 149_882, ...at(43), derived: true },
-        { label: 'via data', gas: 122, ...at(45), derived: true }
+        { label: 'via data', gas: 122, ...at(45), derived: true },
+        { label: 'lambda', gas: 99_991, ...at(69), derived: true }
       ]);
     });
 
-    // A shadowed name, a constant, two computed values, a plain string:
-    // nothing ties a number on these lines to (env-gas). They are handed
+    // A name beside another value, a constant, two computed values, a plain
+    // string: nothing ties a number on these lines to (env-gas). They are handed
     // over as text, and "round 7" / "gasoline 7" not at all.
     test('lines that mention gas without a traceable reading are passed through as text', async () => {
       const p = await run('gas-print.repl');
@@ -115,7 +136,13 @@ describe('pact_gas_estimate', () => {
         { ...at(48), text: 'gas limit: 150000' },
         { ...at(49), text: 'gas price 0.5' },
         { ...at(50), text: 'gas before 2 after 4' },
-        { ...at(51), text: 'batch gas, round 1 of 10' }
+        { ...at(51), text: 'batch gas, round 1 of 10' },
+        // the template can be laid over this text in more than one way
+        { ...at(57), text: 'GAS {"a": 1,"b": 2} [1, 2]: 147' },
+        { ...at(61), text: '1 gas 777 x gas 159 x 5' },
+        // a literal, and a name next to another value
+        { ...at(64), text: 'GAS after emoji: 999999' },
+        { ...at(71), text: 'gas 99992 of 150000' }
       ]);
       expect(p.otherGasLineCount).toBeUndefined();
       expect(p.measurementsTruncated).toBeUndefined();
@@ -294,6 +321,44 @@ describe('pact_gas_estimate', () => {
       expect(p.maxGas).toBe(160_000);
       expect(p.overLimit).toBe(true);
       expect(p.totalGas).toBe(239_940 + 160_000);
+    });
+
+    test('a file pact names by its absolute path is read, and named relative to the workspace', async () => {
+      const p = await feed([`${fixturesDir}/${claim}"GAS claim: 77"`]);
+      expect(p.measurements).toEqual([
+        { label: 'claim', gas: 77, file: 'gas-print.repl', line: 8 }
+      ]);
+    });
+
+    // Each distinct position costs one look at the source. A file that
+    // prints lines shaped like pact's own can name as many positions as it
+    // likes, over a line as long as it likes: the work per position is
+    // bounded, and so is the number of positions looked up.
+    test('many positions over a very long source line cost little', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gas-positions-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'wide.repl'),
+          `(print (format "GAS claim: {}" [(env-gas)]))${' '.repeat(1_000_000)}\n`
+        );
+        const wideTool = createGasEstimateTool({ workspaceRoot: dir, pactBin: 'pact' });
+        const lines = Array.from(
+          { length: 20_000 },
+          (_, k) => `wide.repl:0:${k}-0:1000000:Print: "GAS claim: 5"`
+        );
+        mockSpawn.mockResolvedValueOnce({
+          stdout: lines.join('\n') + '\nLoad successful\n',
+          stderr: '',
+          exitCode: 0
+        } as never);
+        const started = Date.now();
+        const p = (await wideTool({ file: 'wide.repl' })).content[0]!;
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect(p.measurements).toEqual([]);
+        expect(p.otherGasLineCount).toBe(20_000);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     test('lines passed through as text are capped at 20, with the count', async () => {

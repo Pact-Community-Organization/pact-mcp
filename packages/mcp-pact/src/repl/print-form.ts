@@ -71,6 +71,12 @@ export function parsePrintFormat(source: string): PrintFormat | null {
   const tokens = topLevelTokens(code, close, list[0] + 1, list[1] - 1, MAX_ARGS + 1);
   const args: string[] = [];
   for (const [a, b] of tokens) {
+    const first = code.charCodeAt(a);
+    if (first === 34 || first === 40 || first === 91 || first === 123) {
+      // A string or a bracketed group is one element, commas and all.
+      args.push(form.slice(a, b));
+      continue;
+    }
     // Elements may be separated by commas as well as by whitespace.
     for (const part of form.slice(a, b).split(',')) {
       if (part.length > 0) args.push(part);
@@ -100,10 +106,15 @@ function unescape(raw: string): string | null {
 
 /**
  * Where each `{}` of `template` landed in `printed`, as `[start, end)`
- * ranges — or null when the text is not this template filled in.
+ * ranges — or null when the text is not this template filled in, or can be
+ * read as this template filled in more than one way.
  *
- * Literal text between placeholders is matched leftmost. Two placeholders
- * with nothing between them cannot be told apart and give null.
+ * A value may itself contain the literal text that follows its
+ * placeholder: `"{} gas {}"` printed as `"1 gas 2 gas 3"` is `1` and
+ * `2 gas 3`, or `1 gas 2` and `3`. The text is therefore matched twice,
+ * once taking every literal at its first possible place and once at its
+ * last. Those are the two extremes of every possible reading, so when
+ * they agree there is only one — and when they do not, the answer is null.
  */
 export function locateValues(
   template: string,
@@ -111,24 +122,45 @@ export function locateValues(
 ): Array<readonly [number, number]> | null {
   const segments = template.split('{}');
   const last = segments.length - 1;
-  if (!printed.startsWith(segments[0]!)) return null;
-  if (last === 0) return printed.length === segments[0]!.length ? [] : null;
-  const ranges: Array<readonly [number, number]> = [];
-  let pos = segments[0]!.length;
-  for (let i = 1; i <= last; i++) {
+  const head = segments[0]!;
+  const tail = segments[last]!;
+  if (last === 0) return printed === template ? [] : null;
+  if (!printed.startsWith(head) || !printed.endsWith(tail)) return null;
+  const tailStart = printed.length - tail.length;
+  if (tailStart < head.length) return null;
+
+  // Start of each literal segment: the first is at 0, the last at tailStart.
+  const first = new Array<number>(segments.length);
+  const latest = new Array<number>(segments.length);
+  first[0] = latest[0] = 0;
+  first[last] = latest[last] = tailStart;
+
+  let pos = head.length;
+  for (let i = 1; i < last; i++) {
     const segment = segments[i]!;
-    if (i === last) {
-      const end = printed.length - segment.length;
-      if (end < pos || !printed.endsWith(segment)) return null;
-      ranges.push([pos, end]);
-      pos = printed.length;
-    } else {
-      if (segment.length === 0) return null;
-      const at = printed.indexOf(segment, pos);
-      if (at < 0) return null;
-      ranges.push([pos, at]);
-      pos = at + segment.length;
-    }
+    // Two placeholders with nothing between them cannot be told apart.
+    if (segment.length === 0) return null;
+    const at = printed.indexOf(segment, pos);
+    if (at < 0 || at + segment.length > tailStart) return null;
+    first[i] = at;
+    pos = at + segment.length;
+  }
+  let limit = tailStart;
+  for (let i = last - 1; i >= 1; i--) {
+    const segment = segments[i]!;
+    if (limit - segment.length < head.length) return null;
+    const at = printed.lastIndexOf(segment, limit - segment.length);
+    if (at < head.length) return null;
+    latest[i] = at;
+    limit = at;
+  }
+  for (let i = 1; i < last; i++) {
+    if (first[i] !== latest[i]) return null;
+  }
+
+  const ranges: Array<readonly [number, number]> = [];
+  for (let i = 1; i <= last; i++) {
+    ranges.push([first[i - 1]! + segments[i - 1]!.length, first[i]!]);
   }
   return ranges;
 }

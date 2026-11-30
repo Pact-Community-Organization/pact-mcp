@@ -51,3 +51,21 @@
 (print "batch gas, round 1 of 10")
 (print (format "round {}" [7]))
 (print (format "gasoline {}" [7]))
+
+;; A comma inside a string, an object or a nested list is not a separator.
+(print (format "GAS {}: {} of {}" ["alice, bob" (env-gas) 150000]))
+(print (format "GAS {} {}: {}" [{"a": 1, "b": 2} [1, 2] (env-gas)]))
+
+;; A value that holds the text following its placeholder: two readings of
+;; the line are possible, so none is taken.
+(print (format "{} gas {} x {}" ["1 gas 777 x" (env-gas) 5]))
+
+;; Characters outside the Basic Multilingual Plane earlier on the line.
+"🔴🔴🔴🔴🔴🔴🔴🔴" (print (format "GAS after emoji: {}" [(env-gas)])) (print (format "GAS after emoji: {}" [999999]))
+"🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴" (env-gas) (+ 1 999)
+
+;; A name is not followed back to what bound it: a parameter is not (env-gas).
+(let ((g (env-gas)))
+  (map (lambda (g) (print (format "GAS lambda: {}" [g]))) [99991]))
+(let ((g (env-gas)))
+  (map (lambda (g) (print (format "gas {} of {}" [g 150000]))) [99992]))

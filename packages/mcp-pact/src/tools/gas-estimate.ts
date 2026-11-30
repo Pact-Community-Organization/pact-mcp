@@ -32,6 +32,7 @@
  */
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { resolveInsideWorkspace } from '@pact-community/mcp-shared';
 import {
@@ -46,7 +47,6 @@ import {
   MAX_PRINT_FORM,
   type PrintFormat
 } from '../repl/print-form.js';
-import { maskNonCode } from '../analysis/mask.js';
 import { capText, MAX_REPL_TIMEOUT_MS } from './repl-run.js';
 
 export const GasEstimateInputShape = {
@@ -153,6 +153,7 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
     // What a file prints is its own to choose, so the lists are capped;
     // the maximum, the sum and overLimit still cover every reading found.
     const printed = createPrintReader(source);
+    const envGas = createEnvGasReader(source);
     const measurements: GasMeasurement[] = [];
     const otherGasLines: OtherGasLine[] = [];
     let found = 0;
@@ -168,7 +169,7 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
           others++;
           if (otherGasLines.length < MAX_OTHER_LINES) {
             otherGasLines.push({
-              file: entry.file,
+              file: source.name(entry.file),
               line: entry.line,
               text: printedText(entry).slice(0, MAX_PRINTED)
             });
@@ -177,7 +178,7 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
         }
         readings = read;
       } else if (entry.kind === 'Trace') {
-        readings = [fromEnvGas(entry, source)];
+        readings = [envGas(entry)];
       } else {
         continue;
       }
@@ -230,53 +231,102 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
   };
 }
 
-type SourceReader = (file: string) => string[] | null;
+/** Largest source file read to look up what a trace line refers to. */
+const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 
-/** Read (and cache) source files the trace names, inside the workspace only. */
+/** A source file the trace names. */
+interface SourceFile {
+  /** Its path relative to the workspace root: how results name it. */
+  name: string;
+  lines: string[];
+  /**
+   * `lines[line]` from column `startCol` to `endCol` (to the end of the
+   * line when null), in pact's columns. Null when the position is not in
+   * the file or the text is longer than `max`.
+   */
+  slice(line: number, startCol: number, endCol: number | null, max: number): string | null;
+}
+
+interface SourceReader {
+  open(file: string): SourceFile | null;
+  /** The name results use for `file`: relative to the workspace root. */
+  name(file: string): string;
+}
+
+/**
+ * Read (and cache) source files the trace names, inside the workspace only.
+ *
+ * pact counts a column in characters; a JavaScript string counts UTF-16
+ * units, so a character outside the Basic Multilingual Plane earlier on
+ * the line (an emoji in a string, say) would shift every later position by
+ * one. Lines holding such a character get a column table, built once.
+ */
 function createSourceReader(workspaceRoot: string): SourceReader {
-  const cache = new Map<string, string[] | null>();
-  return (file) => {
-    if (cache.has(file)) return cache.get(file)!;
-    let lines: string[] | null = null;
+  const cache = new Map<string, SourceFile | null>();
+  const name = (file: string) =>
+    path.isAbsolute(file) ? path.relative(workspaceRoot, file) : file;
+
+  const load = (file: string): SourceFile | null => {
+    let lines: string[];
     try {
-      const resolved = resolveInsideWorkspace(workspaceRoot, file);
+      const resolved = resolveInsideWorkspace(workspaceRoot, name(file));
+      if (fs.statSync(resolved).size > MAX_SOURCE_BYTES) return null;
       lines = fs.readFileSync(resolved, 'utf-8').split('\n');
     } catch {
-      lines = null;
+      return null;
     }
-    cache.set(file, lines);
-    return lines;
+    const tables = new Map<number, Uint32Array | null>();
+    const table = (index: number, text: string): Uint32Array | null => {
+      let t = tables.get(index);
+      if (t === undefined) {
+        t = /[\ud800-\udbff]/.test(text) ? columnTable(text) : null;
+        tables.set(index, t);
+      }
+      return t;
+    };
+    return {
+      name: name(file),
+      lines,
+      slice(line, startCol, endCol, max) {
+        const text = lines[line];
+        if (text === undefined || startCol < 0) return null;
+        const t = table(line, text);
+        const unit = (col: number): number | null =>
+          t ? (col < t.length ? t[col]! : null) : col <= text.length ? col : null;
+        const a = unit(startCol);
+        const b = endCol === null ? text.length : unit(endCol);
+        if (a === null || b === null || b < a || b - a > max) return null;
+        return text.slice(a, b);
+      }
+    };
   };
-}
 
-/** A traced integer whose form is exactly `(env-gas)`. */
-function fromEnvGas(entry: TraceEntry, source: SourceReader): GasMeasurement | null {
-  if (!/^\d+$/.test(entry.text)) return null;
-  const { startLine, startCol, endLine, endCol } = entry.span;
-  if (startLine !== endLine) return null;
-  const lines = source(entry.file);
-  const line = lines?.[startLine];
-  if (line === undefined) return null;
-  if (!/^\(\s*env-gas\s*\)$/.test(line.slice(startCol, endCol))) return null;
-
-  const label = trailingComment(line.slice(endCol)) ?? precedingCode(lines!, startLine);
   return {
-    ...(label ? { label } : {}),
-    gas: Number.parseInt(entry.text, 10),
-    file: entry.file,
-    line: entry.line
+    name,
+    open(file) {
+      let known = cache.get(file);
+      if (known === undefined) {
+        known = load(file);
+        cache.set(file, known);
+      }
+      return known;
+    }
   };
 }
 
-/** The nearest earlier line that is code: what the reading measured. */
-function precedingCode(lines: string[], index: number): string | undefined {
-  for (let i = index - 1; i >= 0; i--) {
-    const text = lines[i]!.trim();
-    if (text.length === 0 || text.startsWith(';')) continue;
-    if (/^\(\s*env-gas\b/.test(text)) return undefined;
-    return text.length > 120 ? text.slice(0, 120) + '…' : text;
+/** For each character of `text`, where it starts in UTF-16 units (plus the end). */
+function columnTable(text: string): Uint32Array {
+  const starts: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    starts.push(i);
+    const c = text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
   }
-  return undefined;
+  starts.push(text.length);
+  return Uint32Array.from(starts);
 }
 
 /** Longest text examined for a label after a top-level reading. */
@@ -291,11 +341,63 @@ export const MAX_MEASUREMENTS = 500;
 /** Most printed lines passed through as text. */
 export const MAX_OTHER_LINES = 20;
 
+/**
+ * Most distinct source positions looked up in one run. A suite prints from
+ * a few hundred places at most; past this, a position is not looked up.
+ */
+const MAX_POSITIONS = 5_000;
+
 /** `gas` as a word of its own (or `gas-probe`), in any case. */
 const GAS_WORD = /\bgas(?:-probe)?(?![A-Za-z0-9_-])/i;
 const GAS_WORDS = /\bgas(?:-probe)?(?![A-Za-z0-9_-])/gi;
 
 const ENV_GAS = /^\(\s*env-gas\s*\)$/;
+
+type EnvGasReader = (entry: TraceEntry) => GasMeasurement | null;
+
+/** A traced integer whose form is exactly `(env-gas)`. */
+function createEnvGasReader(source: SourceReader): EnvGasReader {
+  // null: the position is not an (env-gas). Otherwise the label found there.
+  const positions = new Map<string, { label?: string; file: string } | null>();
+
+  const lookUp = (entry: TraceEntry): { label?: string; file: string } | null => {
+    const { startLine, startCol, endLine, endCol } = entry.span;
+    if (startLine !== endLine) return null;
+    const file = source.open(entry.file);
+    const form = file?.slice(startLine, startCol, endCol, 64);
+    if (!file || !form || !ENV_GAS.test(form)) return null;
+    const rest = file.slice(startLine, endCol, null, Number.MAX_SAFE_INTEGER) ?? '';
+    const label = trailingComment(rest) ?? precedingCode(file.lines, startLine);
+    return { ...(label ? { label } : {}), file: file.name };
+  };
+
+  return (entry) => {
+    const gas = wholeNumber(entry.text);
+    if (gas === null) return null;
+    const { startLine, startCol, endLine, endCol } = entry.span;
+    const key = `${entry.file}\0${startLine}:${startCol}-${endLine}:${endCol}`;
+    let at = positions.get(key);
+    if (at === undefined) {
+      if (positions.size >= MAX_POSITIONS) return null;
+      at = lookUp(entry);
+      positions.set(key, at);
+    }
+    if (!at) return null;
+    return { ...(at.label ? { label: at.label } : {}), gas, file: at.file, line: entry.line };
+  };
+}
+
+/** The nearest earlier line that is code: what the reading measured. */
+function precedingCode(lines: string[], index: number): string | undefined {
+  const floor = Math.max(0, index - 200);
+  for (let i = index - 1; i >= floor; i--) {
+    const text = lines[i]!.slice(0, 2_000).trim();
+    if (text.length === 0 || text.startsWith(';')) continue;
+    if (/^\(\s*env-gas\b/.test(text)) return undefined;
+    return text.length > 120 ? text.slice(0, 120) + '…' : text;
+  }
+  return undefined;
+}
 
 /** The text of a `; comment` following the reading on its line, if any. */
 function trailingComment(rest: string): string | undefined {
@@ -326,46 +428,43 @@ type PrintReader = (
  * printed text is the template with each `{}` filled in, so every value on
  * the line can be traced to the expression behind it:
  *
- *   - a `{}` whose expression is `(env-gas)`, or a name bound to it by the
- *     enclosing `let` (`(let ((g (env-gas))) (print (format "…{}" [g])))`),
- *     is a reading. Other numbers on the line — a budget, a step, a chain
- *     id — are not, whatever the wording;
+ *   - a `{}` whose expression is `(env-gas)`, written right there in the
+ *     argument list, is a reading. Other numbers on the line — a budget, a
+ *     step, a chain id — are not, whatever the wording;
  *   - failing that, a template that names `gas` and has exactly ONE `{}`,
- *     filled by something the file computed (a difference of two readings,
- *     a list of them), is a reading marked `derived`: the file says it is
- *     gas, and there is no other number it could mean;
- *   - anything else that mentions gas — a plain string, a template with
- *     several computed values, a constant such as a limit — is passed
- *     through as text in `otherGasLines`. It is never turned into a number.
+ *     filled by anything but a literal — a name a `let` bound earlier, a
+ *     difference of two readings, a list of them — is a reading marked
+ *     `derived`: the file says it is gas, there is no other number it could
+ *     mean, and what it measures is the file's word;
+ *   - anything else that mentions gas — a plain string, a constant such as
+ *     a limit, a template with several values none of which is `(env-gas)`
+ *     — is passed through as text in `otherGasLines`. It is never turned
+ *     into a number.
  *
- * An earlier version read "a line that names gas and ends in a number".
- * `"gas: 160000, step: 2"` was then a reading of 2.
+ * Two earlier versions read "a line that names gas and ends in a number":
+ * `"gas: 160000, step: 2"` was then a reading of 2. A third followed a
+ * name back to the `let` that bound it, and vouched for a lambda parameter
+ * of the same name. Scope is not something to approximate; a bound name is
+ * `derived`.
+ *
+ * What this cannot do: the trace is text the file under test also writes
+ * to. A file that prints a line shaped like pact's own report of a print
+ * can attach any number to a real `(env-gas)` print. Readings are what the
+ * file reports about itself.
  */
 function createPrintReader(source: SourceReader): PrintReader {
   const forms = new Map<string, PrintFormat | null>();
-  const bindings = new Map<string, boolean>();
 
   const formAt = (entry: TraceEntry): PrintFormat | null => {
     const { startLine, startCol, endLine, endCol } = entry.span;
     const key = `${entry.file}\0${startLine}:${startCol}-${endLine}:${endCol}`;
     const known = forms.get(key);
     if (known !== undefined) return known;
-    const text = sourceRange(source(entry.file), entry.span);
+    if (forms.size >= MAX_POSITIONS) return null;
+    const text = sourceRange(source.open(entry.file), entry.span);
     const parsed = text === null ? null : parsePrintFormat(text);
     forms.set(key, parsed);
     return parsed;
-  };
-
-  const isGas = (arg: string, entry: TraceEntry): boolean => {
-    if (ENV_GAS.test(arg)) return true;
-    if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(arg)) return false;
-    const key = `${entry.file}\0${entry.span.startLine}:${entry.span.startCol}\0${arg}`;
-    let bound = bindings.get(key);
-    if (bound === undefined) {
-      bound = boundToEnvGas(arg, source(entry.file), entry.span);
-      bindings.set(key, bound);
-    }
-    return bound;
   };
 
   return (entry, wantLabel) => {
@@ -379,18 +478,18 @@ function createPrintReader(source: SourceReader): PrintReader {
     const form = formAt(entry);
     if (!form) return other();
     const ranges = locateValues(form.template, raw);
-    if (!ranges || ranges.length === 0 || form.args.length < ranges.length) {
+    if (!ranges || ranges.length === 0 || form.args.length !== ranges.length) {
       return other();
     }
 
-    const at = { file: entry.file, line: entry.line };
+    const at = { file: source.name(entry.file), line: entry.line };
     const label = (start: number) =>
       wantLabel ? labelBefore(raw, start, ranges[ranges.length - 1]![1]) : undefined;
 
     // 1. Values whose expression is (env-gas).
     const direct: GasMeasurement[] = [];
     for (let i = 0; i < ranges.length; i++) {
-      if (!isGas(form.args[i]!, entry)) continue;
+      if (!ENV_GAS.test(form.args[i]!)) continue;
       const [start, end] = ranges[i]!;
       const gas = wholeNumber(raw.slice(start, end));
       if (gas === null) continue;
@@ -399,11 +498,11 @@ function createPrintReader(source: SourceReader): PrintReader {
     }
     if (direct.length > 0) return direct;
 
-    // 2. One computed value on a line the file labels gas.
+    // 2. One value, not a literal, on a line the file labels gas.
     if (
       ranges.length === 1 &&
       GAS_WORD.test(form.template) &&
-      !isConstant(form.args[0]!)
+      !isLiteral(form.args[0]!)
     ) {
       const [start, end] = ranges[0]!;
       const values = wholeNumbers(raw.slice(start, end));
@@ -427,78 +526,44 @@ function createPrintReader(source: SourceReader): PrintReader {
   };
 }
 
-/** The source text of a span pact reported (0-based lines, end exclusive). */
+/**
+ * The source text of a span pact reported (0-based lines, end exclusive),
+ * or null when it is not in the file or is longer than a print form may be.
+ */
 function sourceRange(
-  lines: string[] | null,
+  file: SourceFile | null,
   span: TraceEntry['span']
 ): string | null {
-  if (!lines) return null;
+  if (!file) return null;
   const { startLine, startCol, endLine, endCol } = span;
   if (endLine < startLine || endLine - startLine > 80) return null;
-  const first = lines[startLine];
-  const lastLine = lines[endLine];
-  if (first === undefined || lastLine === undefined) return null;
-  if (startLine === endLine) return first.slice(startCol, endCol);
-  const parts = [first.slice(startCol)];
-  let size = parts[0]!.length;
-  for (let i = startLine + 1; i < endLine; i++) {
-    size += lines[i]!.length + 1;
-    if (size > MAX_PRINT_FORM) return null;
-    parts.push(lines[i]!);
+  if (startLine === endLine) {
+    return file.slice(startLine, startCol, endCol, MAX_PRINT_FORM);
   }
-  parts.push(lastLine.slice(0, endCol));
+  const first = file.slice(startLine, startCol, null, MAX_PRINT_FORM);
+  const lastPart = file.slice(endLine, 0, endCol, MAX_PRINT_FORM);
+  if (first === null || lastPart === null) return null;
+  const parts = [first];
+  let size = first.length + lastPart.length;
+  for (let i = startLine + 1; i < endLine; i++) {
+    const line = file.lines[i]!;
+    size += line.length + 1;
+    if (size > MAX_PRINT_FORM) return null;
+    parts.push(line);
+  }
+  parts.push(lastPart);
   return parts.join('\n');
 }
 
-/** How far back, and how much text, is searched for the `let` around a print. */
-const MAX_BINDING_LINES = 400;
-const MAX_BINDING_TEXT = 20_000;
-
-/**
- * Whether `name`, used in a print at `span`, is bound to `(env-gas)` by the
- * form the print stands in: the nearest binding of that name before the
- * print, within the same top-level form, is `(name (env-gas))`.
- *
- * The top-level form is taken to start at the nearest earlier line that
- * opens a bracket in column 0. A form laid out otherwise only shortens the
- * search, which can leave a reading `derived` or unread — never invent one.
- */
-function boundToEnvGas(
-  name: string,
-  lines: string[] | null,
-  span: TraceEntry['span']
-): boolean {
-  if (!lines) return false;
-  let top = span.startLine;
-  if (span.startCol === 0 && lines[top]?.startsWith('(')) return false;
-  const floor = Math.max(0, span.startLine - MAX_BINDING_LINES);
-  while (top > floor && !lines[top]!.startsWith('(')) top--;
-  if (!lines[top]?.startsWith('(')) return false;
-
-  const parts: string[] = [];
-  let size = 0;
-  for (let i = top; i < span.startLine; i++) {
-    size += lines[i]!.length + 1;
-    if (size > MAX_BINDING_TEXT) return false;
-    parts.push(lines[i]!);
-  }
-  parts.push((lines[span.startLine] ?? '').slice(0, span.startCol));
-  // Comments and strings blanked: a binding written in either is not one.
-  const code = maskNonCode(parts.join('\n'));
-
-  // The name is letters, digits, `-` and `_` only (checked by the caller).
-  const binding = new RegExp(`\\(\\s*${name}(?::[^\\s()]{1,40})?\\s+`, 'g');
-  let lastEnd = -1;
-  for (let m = binding.exec(code); m !== null; m = binding.exec(code)) {
-    lastEnd = m.index + m[0].length;
-  }
-  if (lastEnd < 0) return false;
-  return /^\(\s*env-gas\s*\)\s*\)/.test(code.slice(lastEnd, lastEnd + 200));
-}
-
-/** A number or string literal: a constant the file wrote, not a measurement. */
-function isConstant(arg: string): boolean {
-  return /^-?\d[\d.]*$/.test(arg) || arg.startsWith('"');
+/** A literal the file wrote — a number, a string, a symbol, a boolean — not a measurement. */
+function isLiteral(arg: string): boolean {
+  return (
+    /^-?\d[\d.]*$/.test(arg) ||
+    arg.startsWith('"') ||
+    arg.startsWith("'") ||
+    arg === 'true' ||
+    arg === 'false'
+  );
 }
 
 /** `"412"` → 412; anything else → null. */
@@ -557,15 +622,13 @@ function tidyLabel(text: string): string | undefined {
     if (next === label) break;
     label = next;
   }
-  label = trimChars(label.replace(/ {2,}/g, ' '), ' :=,.;>-/@');
-  return /[A-Za-z0-9]/.test(label) ? label : undefined;
-}
-
-/** `text` without leading and trailing characters from `chars`. */
-function trimChars(text: string, chars: string): string {
+  // Start at the first letter, digit, opening bracket or quote; end at the
+  // last letter, digit, closing bracket or quote. That drops separators
+  // and a bracket the number itself stood in: "claim (" → "claim".
   let a = 0;
-  let b = text.length;
-  while (a < b && chars.includes(text[a]!)) a++;
-  while (b > a && chars.includes(text[b - 1]!)) b--;
-  return text.slice(a, b);
+  let b = label.length;
+  while (a < b && !/[\p{L}\p{N}([{"']/u.test(label[a]!)) a++;
+  while (b > a && !/[\p{L}\p{N})\]}"']/u.test(label[b - 1]!)) b--;
+  label = label.slice(a, b);
+  return /[\p{L}\p{N}]/u.test(label) ? label : undefined;
 }

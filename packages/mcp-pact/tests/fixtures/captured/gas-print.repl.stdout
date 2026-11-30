@@ -31,4 +31,17 @@ gas-print.repl:49:0-49:59:Print: "gas before 2 after 4"
 gas-print.repl:50:0-50:34:Print: "batch gas, round 1 of 10"
 gas-print.repl:51:0-51:31:Print: "round 7"
 gas-print.repl:52:0-52:34:Print: "gasoline 7"
+gas-print.repl:55:0-55:67:Print: "GAS alice, bob: 141 of 150000"
+gas-print.repl:56:0-56:68:Print: "GAS {"a": 1,"b": 2} [1, 2]: 147"
+gas-print.repl:60:0-60:61:Print: "1 gas 777 x gas 159 x 5"
+gas-print.repl:63:0-63:10:Trace: "🔴🔴🔴🔴🔴🔴🔴🔴"
+gas-print.repl:63:11-63:61:Print: "GAS after emoji: 164"
+gas-print.repl:63:62-63:109:Print: "GAS after emoji: 999999"
+gas-print.repl:64:0-64:12:Trace: "🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴"
+gas-print.repl:64:13-64:22:Trace: 171
+gas-print.repl:64:23-64:32:Trace: 1000
+gas-print.repl:68:19-68:56:Print: "GAS lambda: 99991"
+gas-print.repl:67:0-68:67:Trace: [()]
+gas-print.repl:70:19-70:61:Print: "gas 99992 of 150000"
+gas-print.repl:69:0-70:72:Trace: [()]
 Load successful

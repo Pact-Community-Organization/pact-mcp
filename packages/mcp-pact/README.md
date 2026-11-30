@@ -145,24 +145,26 @@ printed:
   pact reports where a printed line came from. When the source there is
   `(print (format "<template>" [<arguments>]))`, each `{}` on the line is
   traced to its expression:
-  - a `{}` whose expression is `(env-gas)` — or a name the enclosing `let`
-    binds to it, as in
-    `(let ((g (env-gas))) (print (format "GAS claim: {}" [g])))` — is a
-    reading. Any other number on the line is not: in
-    `"gas: 412, limit: 150000"`, `"gas 412, step 2"` or
-    `"GAS claim: 412 / 150000"` the reading is 412 because of where it
-    came from. The rest of the line, without the word `gas`, is the label.
+  - a `{}` whose expression is `(env-gas)`, written in that argument list,
+    is a reading. In `"gas: 412, limit: 150000"`, `"gas 412, step 2"` or
+    `"GAS claim: 412 / 150000"` the reading is 412 because of where it came
+    from, not where it stands. The rest of the line, without the word
+    `gas`, is the label.
   - Failing that, a template that names `gas` and has exactly one `{}`,
-    filled by something the file computed — a difference of two readings,
-    a list of them, a value passed through `env-data` — is reported with
-    `"derived": true`. The tool cannot check what such a number measures:
-    `(print (format "gas remaining: {}" [(- 150000 (env-gas))]))` is
-    reported too. A list is one reading per element.
-  - Anything else that mentions gas — a plain string, a constant such as
-    `(format "gas limit: {}" [150000])`, a template with several computed
-    values — is never turned into a number. The first 20 such lines are
-    returned as text in `otherGasLines` (`otherGasLineCount` when there
-    are more), for you to read.
+    filled by anything but a literal — a name bound earlier, as in
+    `(let ((g (env-gas))) (print (format "GAS claim: {}" [g])))`, a
+    difference of two readings, a list of them, a value passed through
+    `env-data` — is reported with `"derived": true`. A name is not
+    followed back to what bound it, and the tool cannot check what such a
+    number measures: `(print (format "gas remaining: {}" [(- 150000 (env-gas))]))`
+    is reported too. A list is one reading per element.
+  - Anything else that mentions gas is never turned into a number: a plain
+    string, a constant such as `(format "gas limit: {}" [150000])`, a
+    template with several values none of which is `(env-gas)`, or text the
+    template fits in more than one way (a value that itself contains the
+    words following its `{}`). The first 20 such lines are returned as
+    text in `otherGasLines` (`otherGasLineCount` when there are more), for
+    you to read.
 - `maxGas`, `totalGas` and `overLimit` cover every reading found, derived
   ones included. `measurements` lists at most 500; when a file takes more,
   the result carries `measurementsTruncated` and `measurementCount`.
@@ -173,9 +175,15 @@ printed:
   produced it is `(env-gas)`; other integer results are ignored.
 - A print is read when it is at most 4,000 characters of source and its
   line at most 500 characters; a template using an escape other than `\"`
-  or `\\` is not read.
+  or `\\` is not read. Source files over 8 MiB are not opened, and at
+  most 5,000 distinct positions are looked up in one run.
+- The trace is text the file under test also writes to. A file that prints
+  a line shaped like pact's own report of a print can attach any number to
+  one of its `(env-gas)` prints: readings are what a file reports about
+  itself.
 - The scan and the gas parser are linear in the size of their input.
-- Readings in a file loaded by the one you name are found, with their file.
+- Readings in a file loaded by the one you name are found, with their
+  file, named relative to the workspace.
 - Without `(env-gasmodel "table")` every reading is 0, and the result says
   so. The tool does not add readings to the file.
 - REPL gas measures the code alone. A transaction on a node costs more: on
