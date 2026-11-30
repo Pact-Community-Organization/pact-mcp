@@ -227,4 +227,45 @@ describe('analyzeTraps', () => {
       expect(Date.now() - started).toBeLessThan(3_000);
     });
   });
+
+  // More valid Pact (each loaded, or failed as described, on pact 5.4) that
+  // a later version of the scanner still misread.
+  describe('token boundaries without whitespace', () => {
+    test('a no-break space inside a string gap', () => {
+      const src =
+        '(module m GOV\n  "d\\\u00a0\\"\n  (defcap GOV () true)\n  (defun f () 1))';
+      expect(analyzeTraps(src).traps.map((t) => [t.kind, t.line])).toEqual([
+        ['GOVERNANCE_ALWAYS_TRUE', 3]
+      ]);
+    });
+
+    test('unclosed brackets of another kind do not hide the form around them', () => {
+      const src = `(module m GOV (defcap GOV () @model [${'{'.repeat(65)}] true) (defun f () 1))`;
+      expect(kinds(src)).toEqual(['GOVERNANCE_ALWAYS_TRUE']);
+      const deeper = `(module m GOV (defcap GOV () @model [${'{'.repeat(5_000)}] true))`;
+      expect(kinds(deeper)).toEqual(['GOVERNANCE_ALWAYS_TRUE']);
+    });
+
+    test('symbol literals are tokens of their own', () => {
+      expect(kinds("(+ 'a 'b 'c)")).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds("(+'a 'b 'c)")).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds("(+ a'b'c)")).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds("(+ 'a 'b)")).toEqual([]);
+    });
+
+    test('a number ends where the next one begins', () => {
+      expect(kinds('(+ 1-1 2)')).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds('(+ 1.0-1.0 2.0)')).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds('(+ 1 -1)')).toEqual([]);
+      expect(kinds('(+ a-1 2)')).toEqual([]);
+      expect(kinds('(+ my-var-2 x)')).toEqual([]);
+    });
+
+    test('many closers with nothing to close cost nothing', () => {
+      const started = Date.now();
+      analyzeTraps('{'.repeat(400_000) + ')'.repeat(400_000) + ']'.repeat(400_000));
+      analyzeTraps('('.repeat(300_000) + '}'.repeat(300_000) + ')'.repeat(300_000));
+      expect(Date.now() - started).toBeLessThan(3_000);
+    });
+  });
 });

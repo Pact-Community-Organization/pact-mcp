@@ -125,7 +125,10 @@ export function createChainwebClient(
         false
       );
     const declared = Number(resp.headers.get('content-length') ?? '0');
-    if (declared > MAX_RESPONSE_BYTES) throw tooLarge();
+    if (declared > MAX_RESPONSE_BYTES) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
     if (!resp.body) return resp.text();
     const reader = resp.body.getReader();
     const chunks: Uint8Array[] = [];

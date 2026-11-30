@@ -72,7 +72,11 @@ export function maskNonCode(source: string): string {
   return out.join('');
 }
 
-/** Whitespace as Pact's string-gap rule sees it. */
+/**
+ * Whitespace as Pact's string-gap rule sees it: the ASCII whitespace
+ * characters and the no-break space (U+00A0).
+ */
 function isGapSpace(ch: string): boolean {
-  return ch === ' ' || ch === '\n' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v';
+  const c = ch.charCodeAt(0);
+  return c === 32 || (c >= 9 && c <= 13) || c === 0xa0;
 }

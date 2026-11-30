@@ -73,10 +73,12 @@ chainweb-node 3.2.1 devnet. What follows is what that found.
   `(enforce (= x (pact-id)) …)`.
 - `pact_module_scan` and `pact_interface_diff` read a continued string
   (backslash, whitespace, backslash) differently from Pact, so code after a
-  continued docstring was taken for text and not scanned. Forms are now also
-  split the way Pact splits them — a bracket or a quote ends a token, with or
-  without whitespace — so `(defcap GOV() true)`, `(and(a)(b)(c))` and a
-  governance name such as `_GOV` or `GOV!` are read correctly.
+  continued docstring was taken for text and not scanned. Forms are no
+  longer split on whitespace alone — a bracket, a quote or a tick ends a
+  token, and a number ends where the next begins — so `(defcap GOV() true)`,
+  `(and(a)(b)(c))`, `(+ 'a 'b 'c)`, `(+ 1-1 2)` and a governance name such
+  as `_GOV` or `GOV!` are read correctly, and unclosed brackets of one kind
+  no longer hide the form around them.
 - A scan returns at most 200 findings (`trapsTruncated`, with the full count
   in `trapCount`); a run lists at most 100 failures, with the full count in
   `expectations.failed`.
@@ -182,9 +184,11 @@ chainweb-node 3.2.1 devnet. What follows is what that found.
   opening `<IMPORTANT>` that was never closed passed through. It now removes
   unpaired markers, repeats until nothing changes — removing one marker can
   join the text around it into another (`<IMPOR<system>TANT>`) — and is
-  linear in the length of its input. A tag is a marker only when its name is
-  followed by whitespace, `/` or `>`, so `<system32>` and `<human-readable>`
-  are left alone, as is a lower-case `[system]`.
+  linear in the length of its input. A fence or a comment that is opened and
+  never closed is removed too. A tag is a marker when its name is not
+  followed by a letter or a digit, so `<system32>` is left alone, as is a
+  lower-case `[system]`. It remains a list of known marker shapes, not a
+  proof that text is harmless.
 - `createAllowlistedFetch` followed redirects, so an allowed origin could
   send a request, body included, to one that was not. Redirects are now an
   error.

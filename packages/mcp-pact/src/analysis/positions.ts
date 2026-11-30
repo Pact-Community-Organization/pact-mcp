@@ -33,21 +33,28 @@ export function createLineIndex(text: string): (index: number) => number {
 export function matchBrackets(code: string): Int32Array {
   const close = new Int32Array(code.length).fill(-1);
   const stack: number[] = [];
+  // How many openers of each kind are on the stack. A closer with no opener
+  // of its kind is ignored outright, so the search below only ever runs
+  // when it will find one — and what it pops, it never visits again.
+  const open = { 40: 0, 91: 0, 123: 0 } as Record<number, number>;
   for (let i = 0; i < code.length; i++) {
     const c = code.charCodeAt(i);
     if (c === 40 || c === 91 || c === 123) {
       stack.push(i);
+      open[c]!++;
     } else if (c === 41 || c === 93 || c === 125) {
-      // Close the nearest opener of the same kind; a stray closer is ignored.
       const want = c === 41 ? 40 : c === 93 ? 91 : 123;
-      for (let k = stack.length - 1; k >= 0; k--) {
-        if (code.charCodeAt(stack[k]!) === want) {
-          close[stack[k]!] = i;
-          stack.length = k;
+      if (open[want] === 0) continue;
+      // Close the nearest opener of this kind; openers of another kind above
+      // it were never closed.
+      for (;;) {
+        const top = stack.pop()!;
+        const kind = code.charCodeAt(top);
+        open[kind]!--;
+        if (kind === want) {
+          close[top] = i;
           break;
         }
-        // An opener of another kind between here and its match is unclosed.
-        if (stack.length - k > 64) break;
       }
     }
   }
@@ -60,10 +67,12 @@ export type Range = readonly [number, number];
 /**
  * The first `limit` top-level tokens of `code[start, end)`, as ranges.
  *
- * Tokens are split the way Pact splits them, which is not on whitespace
- * alone: a bracket or a quote ends the token before it, and a bracketed
- * group or a string is a token of its own. `GOV()` is two tokens and
- * `b(f c)` is two arguments, exactly as the interpreter reads them.
+ * Tokens are not split on whitespace alone, because Pact does not need any:
+ * a bracket, a quote or a tick ends the token before it, a bracketed group
+ * or a string is a token of its own, and a number ends where the next one
+ * begins. `GOV()` is two tokens; `b(f c)`, `'a'b` and `1-1` are two
+ * arguments each. (This follows the cases Pact's lexer was checked against;
+ * it is a scanner's approximation of that lexer, not a copy of it.)
  *
  * A group or a string is stepped over through the bracket table, so reading
  * the tokens of a form does not walk into the forms nested inside it. That
@@ -92,12 +101,21 @@ export function topLevelTokens(
     } else if (c === 34) {
       const j = code.indexOf('"', i + 1);
       i = j === -1 || j >= end ? end : j + 1;
-    } else {
-      // An atom runs to the next whitespace, bracket or quote. A stray
-      // closing bracket is taken alone so the scan always advances.
+    } else if (c === 41 || c === 93 || c === 125) {
+      // A stray closing bracket is taken alone so the scan always advances.
       i++;
-      if (c !== 41 && c !== 93 && c !== 125) {
-        while (i < end && !isDelimiter(code.charCodeAt(i))) i++;
+    } else {
+      // An atom runs to the next whitespace, bracket, quote or tick. A tick
+      // starts a symbol literal, which is a token of its own: `'a'b` is two.
+      // A number ends before a `-` that begins the next one: `1-1` is the
+      // two arguments 1 and -1.
+      const numeric = isDigit(c) || (c === 45 && isDigit(code.charCodeAt(i + 1)));
+      i++;
+      while (i < end) {
+        const d = code.charCodeAt(i);
+        if (isDelimiter(d) || d === 39) break;
+        if (numeric && d === 45 && isDigit(code.charCodeAt(i + 1))) break;
+        i++;
       }
     }
     tokens.push([tokenStart, i]);
@@ -108,6 +126,10 @@ export function topLevelTokens(
 /** Whitespace, as Pact's lexer defines it. */
 function isSpace(c: number): boolean {
   return c === 32 || (c >= 9 && c <= 13);
+}
+
+function isDigit(c: number): boolean {
+  return c >= 48 && c <= 57;
 }
 
 function isDelimiter(c: number): boolean {

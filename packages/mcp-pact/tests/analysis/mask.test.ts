@@ -63,4 +63,9 @@ describe('maskNonCode', () => {
     const src = '(f "a \\ \t\n\n  \\b" (g))';
     expect(maskNonCode(src).endsWith('" (g))')).toBe(true);
   });
+
+  test('a no-break space is whitespace inside a string gap', () => {
+    const src = '(f "a\\\u00a0\\" (g))';
+    expect(maskNonCode(src).endsWith('" (g))')).toBe(true);
+  });
 });

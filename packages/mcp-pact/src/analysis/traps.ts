@@ -339,9 +339,10 @@ function detectNonBinaryOperator(ctx: Ctx): DetectedTrap[] {
   const { source, code, close, lineOf } = ctx;
   const findings: DetectedTrap[] = [];
   const ops = BINARY_OPERATORS.map(escapeRe).join('|');
-  // The operator is a token of its own when whitespace, a bracket or a quote
-  // follows: `(and(a)(b)(c))` is a call, `(+foo …)` and `(-1 …)` are not.
-  const regex = new RegExp(`\\(\\s*(${ops})(?=[\\s()\\[\\]{}"])`, 'g');
+  // The operator is a token of its own when whitespace, a bracket, a quote
+  // or a tick follows: `(and(a)(b)(c))` and `(+'a 'b 'c)` are calls;
+  // `(+foo …)` and `(-1 …)` are not.
+  const regex = new RegExp(`\\(\\s*(${ops})(?=[\\s()\\[\\]{}"'])`, 'g');
   let match: RegExpExecArray | null;
   while ((match = regex.exec(code)) !== null) {
     const formStart = match.index;

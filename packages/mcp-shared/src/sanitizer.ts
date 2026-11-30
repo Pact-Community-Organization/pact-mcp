@@ -25,12 +25,13 @@ const TAG_NAMES = [
 ];
 
 /**
- * A tag is the name followed by whitespace, `/` or `>`: `<system>`,
- * `<system role="x">`, `</system>` — not `<system32>` or `<human-readable>`.
- * Attributes are bounded and cannot contain `<`, which keeps every pattern
- * here linear in the length of the text.
+ * A tag is the name NOT followed by a letter or a digit: `<system>`,
+ * `<system role="x">`, `</system>`, and also `<system-prompt>` or a name
+ * followed by an invisible character — but not `<system32>` or `<systemd>`,
+ * which are other words. Attributes are bounded and cannot contain `<`,
+ * which keeps every pattern here linear in the length of the text.
  */
-const TAG_BOUNDARY = '(?=[\\s/>])';
+const TAG_BOUNDARY = '(?![A-Za-z0-9])';
 const TAG_ATTRS = '[^<>]{0,200}';
 
 interface Pair {
@@ -48,7 +49,7 @@ const PAIRS: Pair[] = [
     open: new RegExp(`\\[${name}\\]`, 'gi'),
     close: new RegExp(`\\[/${name}\\]`, 'gi')
   })),
-  { open: /```\s{0,20}system/gi, close: /```/g },
+  { open: /```\s*system/gi, close: /```/g },
   // HTML comments can hide instructions
   { open: /<!--/g, close: /-->/g }
 ];
@@ -57,9 +58,12 @@ const PAIRS: Pair[] = [
 const UNPAIRED: RegExp[] = [
   new RegExp(`</?(?:${TAG_NAMES.join('|')})${TAG_BOUNDARY}${TAG_ATTRS}>`, 'gi'),
   // An opener that never reaches its `>`.
-  new RegExp(`</?(?:${TAG_NAMES.join('|')})(?=[\\s/]|$)`, 'gi'),
+  new RegExp(`</?(?:${TAG_NAMES.join('|')})${TAG_BOUNDARY}`, 'gi'),
   // Upper case only: `[system]` is also an ordinary one-element list.
-  /\[\/?(?:INST|SYSTEM|ASSISTANT|HUMAN)\]/g
+  /\[\/?(?:INST|SYSTEM|ASSISTANT|HUMAN)\]/g,
+  // A fence or a comment that is opened and never closed.
+  /```\s*system/gi,
+  /<!--/g
 ];
 
 /** Passes after which a text that is still changing is treated as hostile. */
@@ -110,6 +114,9 @@ function stripOnce(text: string): string {
  * marker — `<IMPOR<system>TANT>` — so one pass is not enough; what is
  * returned is text in which no pattern matches any more.
  *
+ * This is a list of known marker shapes, not a proof that text is harmless:
+ * whatever a tool returns from a chain or a file is still untrusted data.
+ *
  * @param text Raw tool output text
  * @returns Sanitized text and modification flag
  */
@@ -118,11 +125,22 @@ export function sanitizeToolOutput(text: string): SanitizationResult {
     return { text: String(text), modified: false };
   }
 
-  const original = text;
-  let sanitized = text;
+  const first = stripOnce(text);
+  // Nothing was stripped: hand the text back byte for byte. Tidying the
+  // whitespace of clean text would rewrite Pact source and table data that
+  // callers compare exactly.
+  if (first === text) {
+    return { text, modified: false };
+  }
+
+  // Something was stripped. From here every step — another strip, or the
+  // tidying of the whitespace the removals left behind — can bring two
+  // pieces of text together, so the result is only final when a whole round
+  // of both changes nothing.
+  let sanitized = tidy(first);
   let settled = false;
-  for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const next = stripOnce(sanitized);
+  for (let pass = 1; pass < MAX_PASSES; pass++) {
+    const next = tidy(stripOnce(sanitized));
     if (next === sanitized) {
       settled = true;
       break;
@@ -132,23 +150,15 @@ export function sanitizeToolOutput(text: string): SanitizationResult {
   if (!settled) {
     // Markers nested this deep are not data. Take away the characters every
     // marker is made of, so that nothing can be left standing.
-    sanitized = sanitized.replace(/[<>[\]`]/g, '');
+    sanitized = tidy(sanitized.replace(/[<>[\]`]/g, ''));
   }
 
-  // Nothing was stripped: hand the text back byte for byte. Tidying the
-  // whitespace of clean text would rewrite Pact source and table data that
-  // callers compare exactly.
-  if (sanitized === original) {
-    return { text: original, modified: false };
-  }
+  return { text: sanitized, modified: true };
+}
 
-  // Trim excess whitespace left behind by the removals
-  sanitized = sanitized.replace(/\n{3,}/g, '\n\n').trim();
-
-  return {
-    text: sanitized,
-    modified: sanitized !== original
-  };
+/** Collapse the blank lines and edge whitespace that removals leave behind. */
+function tidy(text: string): string {
+  return text.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
