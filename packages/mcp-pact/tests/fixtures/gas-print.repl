@@ -1,0 +1,21 @@
+;; Printed gas readings, worded the ways suites word them. A reading is a
+;; short printed line that names gas and ends in the number.
+(env-gasmodel "table")
+(env-gaslimit 150000)
+
+(env-gas 0)
+(map (+ 1) (enumerate 1 100))
+(print (format "GAS claim: {}" [(env-gas)]))
+(print (format "GAS transfer, 24 recipients (the cap): {}" [(env-gas)]))
+(print (format "gas: buy = {}" [(env-gas)]))
+(print (format "S6 transfer to a long account gas {}" [(env-gas)]))
+(print (format "S3 transfer alice => {} gas {}" [true (env-gas)]))
+(print (format "Gas: {}" [(env-gas)]))
+(print (format "WORST-CASE DRAW GAS (10 winners): {} of {}" [(env-gas) 150000]))
+(print (format "GAS per claim, two boards: {}" [[(env-gas) (env-gas)]]))
+
+;; Printed lines that are not readings.
+(print (format "gas price {}" [0.5]))
+(print (format "round {}" [7]))
+(print (format "gasoline {}" [7]))
+(print "gas limit raised")

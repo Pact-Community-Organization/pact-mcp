@@ -19,6 +19,12 @@
  *
  * The key signs inside this test process, never inside the server. Use a
  * devnet account only.
+ *
+ * To run the lane against an INSTALLED package instead of this checkout —
+ * the check to make on a packed tarball before it is published:
+ *
+ *   PACT_COMMUNITY_DEVNET_E2E_BIN=<dir>/node_modules/@pact-community/mcp-chainweb/dist/bin.js
+ *   PACT_COMMUNITY_DEVNET_E2E_LOCKFILE=<dir>/node_modules/@pact-community/mcp-chainweb/tools.lock.json
  */
 
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
@@ -38,9 +44,13 @@ const runWrites = runDevnetE2E && !!secretKey && publicKey.length === 64;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(here, '..', '..');
-const binPath = path.resolve(packageRoot, 'dist/bin.js');
 const repoRoot = path.resolve(packageRoot, '..', '..');
-const lockfilePath = path.resolve(repoRoot, 'tools.lock.json');
+const binPath =
+  process.env['PACT_COMMUNITY_DEVNET_E2E_BIN'] ??
+  path.resolve(packageRoot, 'dist/bin.js');
+const lockfilePath =
+  process.env['PACT_COMMUNITY_DEVNET_E2E_LOCKFILE'] ??
+  path.resolve(repoRoot, 'tools.lock.json');
 const networkId =
   process.env['PACT_COMMUNITY_CHAINWEB_NETWORK_ID'] ?? 'development';
 

@@ -74,7 +74,7 @@ describe.skipIf(liveVersion === null)('tools against the live pact binary', () =
   test('an interpreter error', async () => {
     const p = (await replRun({ file: 'broken.repl' })).content[0]!;
     expect(p.success).toBe(false);
-    expect(p.error).toContain('too many arguments');
+    expect(p.interpreterError).toContain('too many arguments');
     expect(p.expectations).toEqual({ total: 1, passed: 1, failed: 0 });
   });
 

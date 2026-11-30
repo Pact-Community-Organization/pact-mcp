@@ -315,8 +315,16 @@ function detectUnreadableCharacter(ctx: Ctx): DetectedTrap[] {
       severity: 'critical',
       line: ctx.lineOf(found.index),
       snippet: snippetLine(ctx.source, found.index),
-      message: `character U+${hex} is outside Latin-1: the scanner vouches only for Latin-1 source, so this file was not judged`,
-      fix: 'Replace the character with ASCII, then scan again.'
+      message:
+        `character U+${hex} is outside Latin-1` +
+        (found.count > 1
+          ? ` (the first of ${found.count} in this file)`
+          : '') +
+        ': the scanner vouches only for Latin-1 source, so this file was not judged',
+      fix:
+        found.count > 1
+          ? `Replace all ${found.count} with ASCII, then scan again.`
+          : 'Replace the character with ASCII, then scan again.'
     }
   ];
 }

@@ -20,6 +20,9 @@ It works on the files of one workspace and needs the `pact` binary
 
 Every path is relative to the workspace root. A refusal comes back as
 `{ "error": { "code", "message", "retryable" } }` with `isError` set.
+Arguments that do not match a tool's schema never reach the tool: the MCP
+layer answers them, also with `isError` set, as plain text beginning
+`MCP error -32602: Input validation error`.
 
 ### `pact_repl_run`
 
@@ -39,7 +42,7 @@ Every path is relative to the workspace root. A refusal comes back as
     { "file": "tests/token.repl", "line": 88,
       "message": "transfer debits sender expected: 9.0, received: 10.0" }
   ],
-  "error": "…",                     // interpreter error, when one stopped the load
+  "interpreterError": "…",          // when a syntax, type or runtime error stopped the load
   "warnings": ["…"],                // e.g. the file ran no expectations at all
   "output": "…",
   "truncated": false
@@ -93,7 +96,9 @@ Every path is validated before anything runs. Files run one at a time. The
 batch stops after 5 minutes (`timedOut`), or at the first failure with
 `failFast` (`aborted`); files that never started are counted in `notRun`, and
 a batch with any failed or not-run file is an error result. Per-file output is
-left out unless `verbose` is set.
+left out unless `verbose` is set. A file entry carries `interpreterError` when
+an error stopped its load, or `runError` when pact could not be run on it at
+all. Neither is named `error`: that key is only ever the refusal object above.
 
 ### `pact_gas_estimate`
 
@@ -128,9 +133,18 @@ A reading is a top-level `(env-gas)`:
 
 - A reading is labelled with the code line before it, or with a comment
   written after it: `(env-gas) ; transfer`.
-- Printed readings are recognised too:
-  `(print (format "transfer: Gas: {}" [(env-gas)]))` and
-  `(print (format "gas-probe: transfer = {}" [(env-gas)]))`.
+- Printed readings are recognised too: a printed line of at most 240
+  characters that has the word `gas` in it and ends in a whole number. The
+  rest of the line is the label:
+  `(print (format "GAS transfer: {}" [(env-gas)]))`,
+  `(print (format "transfer gas {}" [(env-gas)]))`,
+  `(print (format "gas: transfer = {}" [(env-gas)]))`.
+  The number may be followed by the budget it is held to
+  (`"DRAW GAS: 4175 of 150000"` reads 4175), or be a list
+  (`"GAS per claim: [812, 1904]"` is two readings).
+- A reading that is only compared —
+  `(expect "under budget" true (< (env-gas) 5000))` — is checked by the file
+  but never printed, so it is not reported. Print it as well to see it.
 - An integer is treated as a reading only when the form that produced it is
   `(env-gas)`; other integer results are ignored. A printed reading is
   whatever the file printed.

@@ -99,6 +99,22 @@ describe('analyzeTraps', () => {
       expect(analysis.traps[0]!.message).toContain('U+2014');
     });
 
+    // One finding per file, and it says how many there are to replace: a
+    // file with hundreds (a dash in every comment) is one job, not hundreds.
+    test('one finding for the file, with the count; an emoji is one character', () => {
+      const analysis = analyzeTraps(
+        '(module m G\n  ; a \u2014 b \u2014 c\n  ; \u{1F534} d\n  (defcap G () (enforce false "x")))'
+      );
+      const found = analysis.traps.filter(
+        (t) => t.kind === 'UNREADABLE_CHARACTER'
+      );
+      expect(found).toHaveLength(1);
+      expect(found[0]!.line).toBe(2);
+      expect(found[0]!.message).toContain('U+2014');
+      expect(found[0]!.message).toContain('the first of 3 in this file');
+      expect(found[0]!.fix).toContain('all 3');
+    });
+
     test('in a string too', () => {
       expect(kinds('(defun f () "cafć")')).toEqual(['UNREADABLE_CHARACTER']);
     });

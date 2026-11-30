@@ -13,6 +13,24 @@ This round started from one question: do the tools work on real input? Each
 was run against the real pact binary (5.3, 5.4, 5.4.1), mainnet01, and a
 chainweb-node 3.2.1 devnet. What follows is what that found.
 
+### Found on real projects, before release — `mcp-pact`
+The packed 0.4.0 was installed in a clean directory and run over 113 real
+`.repl` suites and 72 real modules. Three things came out of that.
+- `pact_gas_estimate` found **no readings in any real gas suite**. The two
+  printed shapes it knew were its own; suites print `"GAS claim: 412"`,
+  `"claim gas 412"`, `"gas: claim = 412"`. A printed reading is now any short
+  line that has the word `gas` and ends in a whole number — alone, followed
+  by `of <budget>`, or as a list — and the rest of the line is its label. A reading that is only compared, never printed,
+  cannot be reported, and the result says so.
+- The interpreter error of a file that failed to load was returned as
+  `error`, the same key as the refusal object `{ error: { code, … } }`. A
+  caller checking for `error` could not tell a refused call from a suite
+  that is meant to fail. It is now `interpreterError` in `pact_repl_run`,
+  `pact_repl_run_many` and `pact_gas_estimate`; a file pact could not be run
+  on at all carries `runError`.
+- `UNREADABLE_CHARACTER` says how many such characters the file holds. It
+  is still one finding per file.
+
 ### Fixed — `mcp-pact`
 - `pact_repl_run` reported **no expectations and no failures**, ever. Pact 5
   prints nothing for a passing `expect` unless run with `--trace`, and prints

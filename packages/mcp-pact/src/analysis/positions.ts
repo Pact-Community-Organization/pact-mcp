@@ -191,11 +191,24 @@ export function firstIn(
  */
 export function findUnreadableCharacter(
   text: string
-): { index: number; codePoint: number } | null {
+): { index: number; codePoint: number; count: number } | null {
+  let first = -1;
+  let count = 0;
   for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) > 0xff) {
-      return { index: i, codePoint: text.codePointAt(i) ?? text.charCodeAt(i) };
+    const unit = text.charCodeAt(i);
+    if (unit <= 0xff) continue;
+    if (first < 0) first = i;
+    count++;
+    // A surrogate pair is one character.
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
     }
   }
-  return null;
+  if (first < 0) return null;
+  return {
+    index: first,
+    codePoint: text.codePointAt(first) ?? text.charCodeAt(first),
+    count
+  };
 }

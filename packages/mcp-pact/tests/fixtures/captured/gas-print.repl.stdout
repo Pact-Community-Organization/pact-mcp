@@ -1,0 +1,17 @@
+gas-print.repl:2:0-2:22:Trace: "Set gas model to table-based cost model"
+gas-print.repl:3:0-3:21:Trace: "Set gas limit to 150000"
+gas-print.repl:5:0-5:11:Trace: "Set gas to 0"
+gas-print.repl:6:0-6:29:Trace: [2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101]
+gas-print.repl:7:0-7:44:Print: "GAS claim: 32"
+gas-print.repl:8:0-8:72:Print: "GAS transfer, 24 recipients (the cap): 35"
+gas-print.repl:9:0-9:44:Print: "gas: buy = 40"
+gas-print.repl:10:0-10:67:Print: "S6 transfer to a long account gas 43"
+gas-print.repl:11:0-11:66:Print: "S3 transfer alice => true gas 48"
+gas-print.repl:12:0-12:38:Print: "Gas: 53"
+gas-print.repl:13:0-13:80:Print: "WORST-CASE DRAW GAS (10 winners): 55 of 150000"
+gas-print.repl:14:0-14:72:Print: "GAS per claim, two boards: [63, 63]"
+gas-print.repl:17:0-17:37:Print: "gas price 0.5"
+gas-print.repl:18:0-18:31:Print: "round 7"
+gas-print.repl:19:0-19:34:Print: "gasoline 7"
+gas-print.repl:20:0-20:26:Print: "gas limit raised"
+Load successful

@@ -86,8 +86,8 @@ describe('stdout size cap', () => {
     });
     const res = await replRun({ file: 'simple.repl' });
     const payload = res.content[0]!;
-    expect(payload.error).toContain('[truncated]');
-    expect(payload.error!.length).toBeLessThanOrEqual(8 * 1024 + 64);
+    expect(payload.interpreterError).toContain('[truncated]');
+    expect(payload.interpreterError!.length).toBeLessThanOrEqual(8 * 1024 + 64);
   });
 
   test('output under the cap is untouched', async () => {

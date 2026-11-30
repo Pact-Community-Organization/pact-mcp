@@ -61,8 +61,10 @@ export interface ReplRunManyFileResult {
   durationMs: number;
   expectations: ExpectationCounts | null;
   failures: ReplFailure[];
-  /** Interpreter error, or the reason the file could not be run. */
-  error?: string;
+  /** Interpreter error (syntax, type, runtime) that stopped the load. */
+  interpreterError?: string;
+  /** Why pact could not be run on this file at all (exitCode is null). */
+  runError?: string;
   /** Present only with `verbose`. */
   output?: string;
   truncated: boolean;
@@ -160,7 +162,9 @@ export function createReplRunManyTool(config: ReplRunManyToolConfig) {
           durationMs: outcome.durationMs,
           expectations: counts,
           failures: outcome.summary.failures,
-          ...(outcome.error ? { error: capText(outcome.error) } : {}),
+          ...(outcome.error
+            ? { interpreterError: capText(outcome.error) }
+            : {}),
           ...(input.verbose ? { output: selected.output } : {}),
           truncated: input.verbose ? selected.truncated : outcome.outputLimitHit
         };
@@ -174,7 +178,7 @@ export function createReplRunManyTool(config: ReplRunManyToolConfig) {
           durationMs: Date.now() - fileStart,
           expectations: null,
           failures: [],
-          error: capText((error as Error).message ?? String(error)),
+          runError: capText((error as Error).message ?? String(error)),
           truncated: false
         };
       }

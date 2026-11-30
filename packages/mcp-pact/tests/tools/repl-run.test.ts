@@ -44,7 +44,7 @@ describe('pact_repl_run', () => {
       failures: [],
       truncated: false
     });
-    expect(payload.error).toBeUndefined();
+    expect(payload.interpreterError).toBeUndefined();
     expect(payload.warnings).toBeUndefined();
   });
 
@@ -83,10 +83,10 @@ describe('pact_repl_run', () => {
     expect(payload.success).toBe(false);
     expect(payload.loadStatus).toBe('failed');
     expect(payload.expectations).toEqual({ total: 1, passed: 1, failed: 0 });
-    expect(payload.error).toContain(
+    expect(payload.interpreterError).toContain(
       'broken.repl:3:0: Attempted to apply a closure to too many arguments'
     );
-    expect(payload.error).not.toContain('Load failed');
+    expect(payload.interpreterError).not.toContain('Load failed');
   });
 
   test('a failure in the outer file is reported when the file loads another', async () => {
@@ -136,7 +136,7 @@ describe('pact_repl_run', () => {
     expect(payload.loadStatus).toBe('error');
     expect(payload.success).toBe(false);
     expect(payload.expectations).toBeNull();
-    expect(payload.error).toBe('pact: unrecognised option');
+    expect(payload.interpreterError).toBe('pact: unrecognised option');
   });
 
   test('small output is returned whole', async () => {
