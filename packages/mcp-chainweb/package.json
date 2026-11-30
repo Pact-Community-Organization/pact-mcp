@@ -37,9 +37,9 @@
   },
   "devDependencies": {
     "@types/node": "25.9.12",
-    "@vitest/coverage-v8": "4.1.10",
+    "@vitest/coverage-v8": "4.1.12",
     "typescript": "7.0.2",
-    "vitest": "4.1.10"
+    "vitest": "4.1.12"
   },
   "author": "Pact Community",
   "license": "Apache-2.0",
