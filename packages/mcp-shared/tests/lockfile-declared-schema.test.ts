@@ -145,9 +145,29 @@ describe('tool lock: fails closed', () => {
     ['a plain JSON Schema', { type: 'object', properties: { a: { type: 'string' } } }],
     ['a shape with a non-zod value', { a: z.string(), b: 'string' }],
     ['a zod 3 schema', zodV3.z.object({ a: zodV3.z.string() })],
-    ['a shape of zod 3 types', { a: zodV3.z.string() }]
+    ['a shape of zod 3 types', { a: zodV3.z.string() }],
+    // Each of these has no enumerable properties of its own, and would
+    // otherwise pass for an empty shape.
+    ['an array', []],
+    ['a Map', new Map([['a', z.string()]])],
+    ['a function', () => ({ a: z.string() })]
   ])('%s is refused', (_what, input) => {
     expect(() => entry(input as object)).toThrowError(
+      expect.objectContaining({ code: 'LOCKFILE_UNSUPPORTED_SCHEMA' })
+    );
+  });
+
+  it('a custom check on the schema for extra keys is recorded', () => {
+    const base = z.object({ a: z.string() });
+    expect(entry(base.catchall(z.string().refine((s) => s !== 'x'))).hash).not.toBe(
+      entry(base.catchall(z.string())).hash
+    );
+  });
+
+  it('a schema nested beyond any real input is refused, not half-recorded', () => {
+    let deep: z.ZodType = z.string();
+    for (let i = 0; i < 70; i++) deep = z.array(deep);
+    expect(() => entry({ a: deep })).toThrowError(
       expect.objectContaining({ code: 'LOCKFILE_UNSUPPORTED_SCHEMA' })
     );
   });

@@ -186,7 +186,9 @@ export function verifyToolsLock(
  * child schemas — and is the same before and after use.
  *
  * It does not record the body of a custom check, only that one is there,
- * nor a tool's own description, title or annotations.
+ * nor a tool's own description, title or annotations. Schemas reached only
+ * through `z.lazy`, a template literal or a property check are not walked;
+ * no tool uses them.
  *
  * Accepts what a server registers: a raw shape (`{ field: zodType }`, which
  * may be empty) or a zod 4 schema. Anything else is refused: a lock that
@@ -198,7 +200,7 @@ function declaredSchema(toolName: string, inputSchema: object): unknown {
   let schema: z.ZodType;
   if (isZod(inputSchema)) {
     schema = inputSchema;
-  } else if (Object.values(inputSchema).every(isZod)) {
+  } else if (isPlainObject(inputSchema) && Object.values(inputSchema).every(isZod)) {
     schema = z.object(inputSchema as z.ZodRawShape);
   } else {
     throw new McpToolError(
@@ -213,8 +215,15 @@ function declaredSchema(toolName: string, inputSchema: object): unknown {
   };
 }
 
+/** An object literal: not an array, a Map, a function or a class instance. */
+function isPlainObject(value: object): boolean {
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
 /** Fields of a zod definition that hold child schemas. */
 const CHILD_FIELDS = [
+  'catchall',
   'innerType',
   'element',
   'keyType',
@@ -236,7 +245,15 @@ function describeValidation(root: z.ZodType): Record<string, string> {
   const hasDef = (v: unknown): v is z.ZodType =>
     typeof v === 'object' && v !== null && '_zod' in v;
   const visit = (node: z.ZodType, path: string, depth: number): void => {
-    if (depth > 64) return;
+    if (depth > 64) {
+      // Deeper than any tool input. Stopping quietly would leave whatever
+      // lies below unrecorded.
+      throw new McpToolError(
+        'LOCKFILE_UNSUPPORTED_SCHEMA',
+        `The input schema is nested more than 64 levels deep at ${path.slice(0, 120)} and cannot be locked.`,
+        false
+      );
+    }
     const def = node._zod.def as unknown as Record<string, unknown>;
     const checks = Array.isArray(def['checks']) ? def['checks'] : [];
     const kinds = checks.map((c) => {

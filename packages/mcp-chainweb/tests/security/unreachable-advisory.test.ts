@@ -71,7 +71,9 @@ describe('the ignored decode-uri-component advisory is unreachable', () => {
         if (fs.statSync(full).isDirectory()) walk(full);
         else if (
           name.endsWith('.ts') &&
-          /from '@kadena\/client'/.test(fs.readFileSync(full, 'utf-8'))
+          // Any way of naming the package: either quote, a subpath, a
+          // dynamic import or a require.
+          /['"]@kadena\/client(?:\/[^'"]*)?['"]/.test(fs.readFileSync(full, 'utf-8'))
         ) {
           importers.push(path.basename(name, '.ts'));
         }
