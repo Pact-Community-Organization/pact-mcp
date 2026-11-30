@@ -31,7 +31,9 @@ import {
 
 const fakes: string[] = [];
 const workspaces: string[] = [];
+const cleanups: Array<() => void> = [];
 afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()!();
   while (fakes.length > 0) cleanupFakeDocker(fakes.pop()!);
   while (workspaces.length > 0) cleanupTempWorkspace(workspaces.pop()!);
 });
@@ -213,15 +215,19 @@ describe('[security] SPAWN_TIMEOUT classification', () => {
 
 describe('[security] child env allowlist', () => {
   it('child process receives only PATH, HOME, and DOCKER_HOST even if parent env has more', async () => {
-    const outFile = path.join(os.tmpdir(), `envdump-${Date.now()}.json`);
-    const script = path.join(os.tmpdir(), `fake-env-dump-${Date.now()}`);
+    // The script gets a directory of its own, removed by this test. It used
+    // to be written straight into os.tmpdir() and handed to
+    // cleanupFakeDocker, which removed the directory it was in.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-dump-'));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const outFile = path.join(dir, 'envdump.json');
+    const script = path.join(dir, 'fake-env-dump');
     const src = `#!/usr/bin/env node
 const fs = require('node:fs');
 fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify(process.env));
 process.exit(0);
 `;
     fs.writeFileSync(script, src, { mode: 0o755 });
-    fakes.push(script);
 
     // Only pass the allowlisted subset — simulates what server.ts builds.
     const childEnv = {
