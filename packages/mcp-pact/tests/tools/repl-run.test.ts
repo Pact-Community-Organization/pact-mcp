@@ -87,6 +87,8 @@ describe('pact_repl_run', () => {
       'broken.repl:3:0: Attempted to apply a closure to too many arguments'
     );
     expect(payload.interpreterError).not.toContain('Load failed');
+    // `error` is the refusal object; a file that fails to load is a result.
+    expect(payload).not.toHaveProperty('error');
   });
 
   test('a failure in the outer file is reported when the file loads another', async () => {

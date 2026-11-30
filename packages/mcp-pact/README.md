@@ -97,8 +97,9 @@ batch stops after 5 minutes (`timedOut`), or at the first failure with
 `failFast` (`aborted`); files that never started are counted in `notRun`, and
 a batch with any failed or not-run file is an error result. Per-file output is
 left out unless `verbose` is set. A file entry carries `interpreterError` when
-an error stopped its load, or `runError` when pact could not be run on it at
-all. Neither is named `error`: that key is only ever the refusal object above.
+an error stopped its load, or `runError` when the run itself failed — pact
+could not be started, or the file was stopped at its time limit. Neither is
+named `error`: that key is only ever the refusal object above.
 
 ### `pact_gas_estimate`
 
@@ -133,15 +134,22 @@ A reading is a top-level `(env-gas)`:
 
 - A reading is labelled with the code line before it, or with a comment
   written after it: `(env-gas) ; transfer`.
-- Printed readings are recognised too: a printed line of at most 240
-  characters that has the word `gas` in it and ends in a whole number. The
-  rest of the line is the label:
+- Printed readings are recognised too. The printed text (at most 240
+  characters) has to name `gas` and end in a whole number that is either
+  introduced by `:` or `=`, or stands right after the word. The rest of
+  the line is the label:
   `(print (format "GAS transfer: {}" [(env-gas)]))`,
   `(print (format "transfer gas {}" [(env-gas)]))`,
   `(print (format "gas: transfer = {}" [(env-gas)]))`.
-  The number may be followed by the budget it is held to
-  (`"DRAW GAS: 4175 of 150000"` reads 4175), or be a list
-  (`"GAS per claim: [812, 1904]"` is two readings).
+  The number may be followed by the budget it is held to — `of N`,
+  `out of N` or `/ N`, so `"DRAW GAS: 4175 of 150000"` reads 4175 — or be a
+  list (`"GAS per claim: [812, 1904]"` is two readings).
+- A number that merely comes last is not a reading
+  (`"gas: 32, limit 150000"`, `"batch gas, round 1 of 10"`), and neither is
+  a setting (`"gas limit: 150000"`, `gas price`, `gas budget`, `gas model`).
+- `measurements` lists at most 500 readings. When a file takes more, the
+  result carries `measurementsTruncated` and `measurementCount`; `maxGas`,
+  `totalGas` and `overLimit` always cover every reading found.
 - A reading that is only compared —
   `(expect "under budget" true (< (env-gas) 5000))` — is checked by the file
   but never printed, so it is not reported. Print it as well to see it.

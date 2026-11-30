@@ -246,10 +246,16 @@ describe('pact_gas_estimate', () => {
       ['"GAS claim: 412"', { label: 'claim', gas: 412 }],
       ['"claim gas 412"', { label: 'claim', gas: 412 }],
       ['"gas: buy = 412"', { label: 'buy', gas: 412 }],
-      ['"gas station refill gas: 9"', { label: 'station refill gas', gas: 9 }],
+      ['"gas station refill gas: 9"', { label: 'gas station refill', gas: 9 }],
+      ['"gas => 412"', { gas: 412 }],
+      // the budget a reading is held to is not the reading
+      ['"GAS claim: 32 / 150000"', { label: 'claim', gas: 32 }],
+      ['"GAS claim: 32 out of 150000"', { label: 'claim', gas: 32 }],
+      // taking the word out must not leave broken brackets behind
+      ['"transfer (gas): 412"', { label: 'transfer', gas: 412 }],
+      ['"claim (gas used): 412"', { label: 'claim (used)', gas: 412 }],
+      ['"transfer [gas]: 412"', { label: 'transfer', gas: 412 }],
       ['"DRAW GAS (10 winners): 4175 of 150000"', { label: 'DRAW (10 winners)', gas: 4175 }],
-      // The word anywhere: suites put it mid-line as often as first or last.
-      ['"no gas here 12"', { label: 'no here', gas: 12 }],
       // A reading with nothing to call it is still a reading.
       ['"gas-probe: = 5"', { gas: 5 }],
       ['": Gas: 5"', { gas: 5 }]
@@ -263,6 +269,20 @@ describe('pact_gas_estimate', () => {
       '"Gas: abc"',
       '"total 42"',
       '"total 42 of 150000"',
+      // A number that merely comes last: a limit, a counter, a comparison.
+      '"no gas here 12"',
+      '"gas: 32, limit 150000"',
+      '"gas claim 412 budget 150000"',
+      '"gas 412 < 150000"',
+      '"batch gas, round 1 of 10"',
+      // The word names a setting, not a reading.
+      '"gas limit: 150000"',
+      '"gas price 1"',
+      '"GAS budget = 150000"',
+      '"gas model: 2"',
+      '"gas. 412"',
+      '"gas ;comment 5"',
+      '"gas412"',
       '"readings: [1, 2]"',
       '"gas: [1, x]"',
       '"gas: [1.5, 2]"',
@@ -281,6 +301,42 @@ describe('pact_gas_estimate', () => {
     // What a file prints is its own to choose. A pattern with two lazy gaps
     // took seconds on one such line, after the child had exited, where no
     // timeout applies.
+    // 240 characters of printed text, not counting the quotes pact adds.
+    test('reads a line of exactly 240 characters and skips one of 241', async () => {
+      const tail = ' gas: 7';
+      const at = (n: number) => `"${'x'.repeat(n - tail.length)}${tail}"`;
+      expect(await printed(at(240))).toHaveLength(1);
+      expect(await printed(at(241))).toEqual([]);
+    });
+
+    // A file can print as many readings as it likes. The list is capped;
+    // the maximum, the sum and overLimit still cover all of them. Before,
+    // the maximum was taken with a spread and 330,000 readings threw.
+    test('a flood of readings is capped, not a crash', async () => {
+      const at = 'gas-no-probe.repl:0:0-0:9:Print: ';
+      const sixty = `${at}"gas: [${Array(60).fill(1).join(', ')}]"`;
+      const lines = [...Array(3_999).fill(sixty), `${at}"gas: 160000"`];
+      mockSpawn.mockResolvedValueOnce({
+        stdout: lines.join('\n') + '\nLoad successful\n',
+        stderr: '',
+        exitCode: 0
+      } as never);
+      const p = (await tool({ file: 'gas-no-probe.repl' })).content[0]!;
+      expect(p.measurements).toHaveLength(500);
+      expect(p.measurementsTruncated).toBe(true);
+      expect(p.measurementCount).toBe(239_941);
+      // the one reading over the limit is far past the 500 listed
+      expect(p.maxGas).toBe(160_000);
+      expect(p.overLimit).toBe(true);
+      expect(p.totalGas).toBe(239_940 + 160_000);
+    });
+
+    test('a result that lists every reading does not say it was cut', async () => {
+      const p = await run('gas-print.repl');
+      expect(p.measurementsTruncated).toBeUndefined();
+      expect(p.measurementCount).toBeUndefined();
+    });
+
     test('a printed list is one reading per element', async () => {
       expect(await printed('"GAS per claim: [812, 1904, 7]"')).toEqual([
         { label: 'per claim [1 of 3]', gas: 812, file: 'gas-no-probe.repl', line: 1 },

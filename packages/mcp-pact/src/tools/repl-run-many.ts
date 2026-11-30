@@ -63,7 +63,10 @@ export interface ReplRunManyFileResult {
   failures: ReplFailure[];
   /** Interpreter error (syntax, type, runtime) that stopped the load. */
   interpreterError?: string;
-  /** Why pact could not be run on this file at all (exitCode is null). */
+  /**
+   * Why the run itself failed (exitCode is null): pact could not be
+   * started, or the file was stopped at its time limit.
+   */
   runError?: string;
   /** Present only with `verbose`. */
   output?: string;

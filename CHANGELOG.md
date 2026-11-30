@@ -15,19 +15,28 @@ chainweb-node 3.2.1 devnet. What follows is what that found.
 
 ### Found on real projects, before release — `mcp-pact`
 The packed 0.4.0 was installed in a clean directory and run over 113 real
-`.repl` suites and 72 real modules. Three things came out of that.
+`.repl` suites and 72 real modules. This is what came out of that.
 - `pact_gas_estimate` found **no readings in any real gas suite**. The two
   printed shapes it knew were its own; suites print `"GAS claim: 412"`,
-  `"claim gas 412"`, `"gas: claim = 412"`. A printed reading is now any short
-  line that has the word `gas` and ends in a whole number — alone, followed
-  by `of <budget>`, or as a list — and the rest of the line is its label. A reading that is only compared, never printed,
-  cannot be reported, and the result says so.
+  `"claim gas 412"`, `"gas: claim = 412"`, `"DRAW GAS: 4175 of 150000"`,
+  `"GAS per claim: [812, 1904]"`. A printed reading is now a short line that
+  names `gas` and ends in a whole number (or a list) introduced by `:` or
+  `=`, or standing right after the word; a budget may follow it. A number
+  that merely comes last (`"gas: 32, limit 150000"`) and a setting
+  (`"gas limit: 150000"`) are not readings. A reading that is only compared
+  and never printed cannot be reported; when a file yields no reading at
+  all, the warning says why that may be.
+- `pact_gas_estimate` lists at most 500 readings (`measurementsTruncated`,
+  `measurementCount`); the maximum, the sum and `overLimit` cover all of
+  them. A file printing several hundred thousand readings made the tool
+  fail with a stack overflow.
 - The interpreter error of a file that failed to load was returned as
   `error`, the same key as the refusal object `{ error: { code, … } }`. A
   caller checking for `error` could not tell a refused call from a suite
   that is meant to fail. It is now `interpreterError` in `pact_repl_run`,
-  `pact_repl_run_many` and `pact_gas_estimate`; a file pact could not be run
-  on at all carries `runError`.
+  `pact_repl_run_many` and `pact_gas_estimate`; in a batch, a file whose
+  run itself failed (pact not started, or stopped at the time limit)
+  carries `runError`.
 - `UNREADABLE_CHARACTER` says how many such characters the file holds. It
   is still one finding per file.
 

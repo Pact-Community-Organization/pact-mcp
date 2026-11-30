@@ -115,6 +115,23 @@ describe('analyzeTraps', () => {
       expect(found[0]!.fix).toContain('all 3');
     });
 
+    test('a single character is not described as one of several', () => {
+      const [found] = analyzeTraps('(defun f () 1) ; a \u2014 b').traps;
+      expect(found!.message).toContain('U+2014');
+      expect(found!.message).not.toContain('the first of');
+      expect(found!.fix).toBe('Replace the character with ASCII, then scan again.');
+    });
+
+    // Half a surrogate pair is still a character the scanner cannot vouch
+    // for, and counting must not skip or double-count around one.
+    test('lone surrogates are counted one each, a pair once', () => {
+      const count = (src: string) =>
+        /first of (\d+)/.exec(analyzeTraps(src).traps[0]!.message)?.[1];
+      expect(count('; \ud83d x \udd34 y')).toBe('2');
+      expect(count('; \ud83d\udd34 \ud83d')).toBe('2');
+      expect(count('; \udd34\ud83d \u2014')).toBe('3');
+    });
+
     test('in a string too', () => {
       expect(kinds('(defun f () "cafć")')).toEqual(['UNREADABLE_CHARACTER']);
     });
