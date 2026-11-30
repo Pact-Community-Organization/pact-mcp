@@ -29,33 +29,40 @@ export function createLineIndex(text: string): (index: number) => number {
  * For every opening bracket in `code` — `(`, `[` or `{` — the index of the
  * bracket that closes it (-1 when it is never closed). `code` must already
  * have comments and strings blanked.
+ *
+ * Each kind is matched on its own, against brackets of the same kind only.
+ * In ordinary Pact the three kinds nest properly and this is the same
+ * answer as one shared stack. They do not always nest: inside a
+ * `@model [...]` annotation a `{` or a `}` may stand alone (measured on
+ * pact 5.4: `@model [{(})]` loads). On a shared stack such a brace closed
+ * the parenthesis around it early and hid the rest of the form. Kept apart,
+ * a stray brace can only ever affect other braces.
  */
 export function matchBrackets(code: string): Int32Array {
   const close = new Int32Array(code.length).fill(-1);
-  const stack: number[] = [];
-  // How many openers of each kind are on the stack. A closer with no opener
-  // of its kind is ignored outright, so the search below only ever runs
-  // when it will find one — and what it pops, it never visits again.
-  const open = { 40: 0, 91: 0, 123: 0 } as Record<number, number>;
+  const parens: number[] = [];
+  const squares: number[] = [];
+  const braces: number[] = [];
   for (let i = 0; i < code.length; i++) {
-    const c = code.charCodeAt(i);
-    if (c === 40 || c === 91 || c === 123) {
-      stack.push(i);
-      open[c]!++;
-    } else if (c === 41 || c === 93 || c === 125) {
-      const want = c === 41 ? 40 : c === 93 ? 91 : 123;
-      if (open[want] === 0) continue;
-      // Close the nearest opener of this kind; openers of another kind above
-      // it were never closed.
-      for (;;) {
-        const top = stack.pop()!;
-        const kind = code.charCodeAt(top);
-        open[kind]!--;
-        if (kind === want) {
-          close[top] = i;
-          break;
-        }
-      }
+    switch (code.charCodeAt(i)) {
+      case 40:
+        parens.push(i);
+        break;
+      case 91:
+        squares.push(i);
+        break;
+      case 123:
+        braces.push(i);
+        break;
+      case 41:
+        if (parens.length > 0) close[parens.pop()!] = i;
+        break;
+      case 93:
+        if (squares.length > 0) close[squares.pop()!] = i;
+        break;
+      case 125:
+        if (braces.length > 0) close[braces.pop()!] = i;
+        break;
     }
   }
   return close;
@@ -68,10 +75,10 @@ export type Range = readonly [number, number];
  * The first `limit` top-level tokens of `code[start, end)`, as ranges.
  *
  * Tokens are not split on whitespace alone, because Pact does not need any:
- * a bracket, a quote or a tick ends the token before it, a bracketed group
- * or a string is a token of its own, and a number ends where the next one
- * begins. `GOV()` is two tokens; `b(f c)`, `'a'b` and `1-1` are two
- * arguments each. (This follows the cases Pact's lexer was checked against;
+ * a bracket, a quote or a tick ends the token before it; a bracketed group,
+ * a string, a number and a symbol literal are each a token of their own.
+ * `GOV()` is two tokens; `b(f c)`, `'a'b`, `1-1` and `1a` are two arguments
+ * each. (This follows the cases Pact's lexer was checked against;
  * it is a scanner's approximation of that lexer, not a copy of it.)
  *
  * A group or a string is stepped over through the bracket table, so reading
@@ -104,19 +111,19 @@ export function topLevelTokens(
     } else if (c === 41 || c === 93 || c === 125) {
       // A stray closing bracket is taken alone so the scan always advances.
       i++;
-    } else {
-      // An atom runs to the next whitespace, bracket, quote or tick. A tick
-      // starts a symbol literal, which is a token of its own: `'a'b` is two.
-      // A number ends before a `-` that begins the next one: `1-1` is the
-      // two arguments 1 and -1.
-      const numeric = isDigit(c) || (c === 45 && isDigit(code.charCodeAt(i + 1)));
+    } else if (isDigit(c) || (c === 45 && isDigit(code.charCodeAt(i + 1)))) {
+      // A number: an optional sign, digits and decimal points, and nothing
+      // else. `1-1` is the numbers 1 and -1; `1a` is 1 and the name `a`.
       i++;
-      while (i < end) {
-        const d = code.charCodeAt(i);
-        if (isDelimiter(d) || d === 39) break;
-        if (numeric && d === 45 && isDigit(code.charCodeAt(i + 1))) break;
-        i++;
-      }
+      while (i < end && (isDigit(code.charCodeAt(i)) || code.charCodeAt(i) === 46)) i++;
+    } else if (c === 39) {
+      // A symbol literal: a tick, then letters, digits, `-` and `_`.
+      i++;
+      while (i < end && isTickChar(code.charCodeAt(i))) i++;
+    } else {
+      // A name runs to the next whitespace, bracket, quote or tick.
+      i++;
+      while (i < end && !isDelimiter(code.charCodeAt(i)) && code.charCodeAt(i) !== 39) i++;
     }
     tokens.push([tokenStart, i]);
   }
@@ -130,6 +137,16 @@ function isSpace(c: number): boolean {
 
 function isDigit(c: number): boolean {
   return c >= 48 && c <= 57;
+}
+
+function isTickChar(c: number): boolean {
+  return (
+    isDigit(c) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    c === 45 ||
+    c === 95
+  );
 }
 
 function isDelimiter(c: number): boolean {

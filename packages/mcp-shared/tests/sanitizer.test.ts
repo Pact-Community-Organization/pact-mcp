@@ -379,6 +379,24 @@ describe('sanitizer', () => {
       expect(result.modified).toBe(true);
     });
 
+    // Many keys that clean to the same text must not cost one sanitizer
+    // call per earlier collision.
+    it('thousands of colliding keys are de-duplicated in linear time', () => {
+      const input: Record<string, number> = {};
+      for (let i = 0; i < 20_000; i++) input[`<system ${i}>`] = i;
+      const started = Date.now();
+      const result = sanitizeDeep(input);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(Object.keys(result.value)).toHaveLength(20_000);
+      expect(new Set(Object.values(result.value)).size).toBe(20_000);
+    });
+
+    it('a key that already looks like a suffix is not overwritten', () => {
+      const result = sanitizeDeep({ 'a#2': 1, a: 2, 'a<system>x</system>': 3 });
+      expect(Object.keys(result.value).sort()).toEqual(['a', 'a#2', 'a#3']);
+      expect(result.value).toMatchObject({ 'a#2': 1, a: 2, 'a#3': 3 });
+    });
+
     it('keeps a "__proto__" key as data', () => {
       const input = JSON.parse('{"__proto__": {"x": 1}, "y": 2}');
       const result = sanitizeDeep(input);

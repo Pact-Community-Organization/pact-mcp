@@ -268,4 +268,64 @@ describe('analyzeTraps', () => {
       expect(Date.now() - started).toBeLessThan(3_000);
     });
   });
+
+  // Inside `@model [...]` a brace may stand alone (each source below loads
+  // on pact 5.4). Matched on one stack with the other brackets, such a brace
+  // closed the parenthesis around it and hid the rest of the form.
+  describe('free-standing braces inside @model', () => {
+    test('in the module header, before the governance capability', () => {
+      expect(
+        kinds('(module m GOV @model [{(})] (defcap GOV () true) (defun f () 1))')
+      ).toEqual(['GOVERNANCE_ALWAYS_TRUE']);
+    });
+
+    test('inside the governance capability itself', () => {
+      expect(
+        kinds('(module m GOV (defcap GOV () @model [{(})] true) (defun f () 1))')
+      ).toEqual(['GOVERNANCE_ALWAYS_TRUE']);
+    });
+
+    test('closing brace first, and braces left open', () => {
+      expect(
+        kinds('(module m GOV (defcap GOV () @model [ } { ] true) (defun f () 1))')
+      ).toEqual(['GOVERNANCE_ALWAYS_TRUE']);
+      expect(
+        kinds('(module m GOV @model [{ { {] (defcap GOV () true) (defun f () (+ 1 2 3)))')
+      ).toEqual(['GOVERNANCE_ALWAYS_TRUE', 'NON_BINARY_OPERATOR']);
+    });
+
+    test('a stray brace does not hide a write inside try further on', () => {
+      expect(
+        kinds('(module m G @model [}] (defcap G () (enforce false "")) (defun f () (try 0 (write t "k" {"v": 1}))))')
+      ).toEqual(['TRY_DML']);
+    });
+
+    test('ordinary nested brackets are matched as before', () => {
+      expect(kinds('(+ {"a": [1 (f 2)]} [(g {"b": 3})] 4)')).toEqual([
+        'NON_BINARY_OPERATOR'
+      ]);
+      expect(kinds('(+ {"a": [1 (f 2)]} [(g {"b": 3})])')).toEqual([]);
+    });
+  });
+
+  describe('numbers and symbol literals are whole tokens', () => {
+    test('a number followed directly by a name', () => {
+      expect(kinds('(+ 1a 2)')).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds('(+ 1.5x)')).toEqual([]);
+    });
+
+    test('a symbol literal followed directly by a name', () => {
+      expect(kinds("(+ 'a+b 1)")).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds("(+ 'my-key_1 1)")).toEqual([]);
+    });
+
+    test('ordinary names with digits and hyphens stay whole', () => {
+      expect(kinds('(- end-1 start)')).toEqual([]);
+      expect(kinds('(+ x-2 y)')).toEqual([]);
+      expect(kinds('(- 5 -1)')).toEqual([]);
+      expect(kinds('(* rate-2024 amount)')).toEqual([]);
+      expect(kinds('(+ -x 1)')).toEqual([]);
+      expect(kinds('(+ 1.5 2.5)')).toEqual([]);
+    });
+  });
 });

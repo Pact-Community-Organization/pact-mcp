@@ -200,9 +200,20 @@ export function sanitizeDeep<T>(input: T): DeepSanitizationResult<T> {
     if (v && typeof v === 'object') {
       const entries: Array<[string, unknown]> = [];
       const seen = new Set<string>();
+      // How many keys have cleaned to the same text so far: the next free
+      // suffix is found in one step, however many collide.
+      const collisions = new Map<string, number>();
       for (const [k, val] of Object.entries(v)) {
-        let key = clean(k);
-        for (let n = 2; seen.has(key); n++) key = `${clean(k)}#${n}`;
+        const base = clean(k);
+        let key = base;
+        if (seen.has(key)) {
+          let n = collisions.get(base) ?? 1;
+          do {
+            n++;
+            key = `${base}#${n}`;
+          } while (seen.has(key));
+          collisions.set(base, n);
+        }
         seen.add(key);
         entries.push([key, walk(val)]);
       }
