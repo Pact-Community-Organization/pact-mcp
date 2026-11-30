@@ -76,3 +76,7 @@
 
 ;; A list of nothing but literals is a literal.
 (print (format "gas limit: {}" [[160000]]))
+
+;; Reset, call and reading kept on one line: each reading is labelled with
+;; the call before it on that line.
+(env-gas 0) (+ 1 2) (env-gas) (env-gas 0) (map (+ 1) [1 2]) (env-gas)

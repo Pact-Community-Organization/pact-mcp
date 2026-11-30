@@ -36,8 +36,10 @@ The packed 0.4.0 was installed in a clean directory and run over 113 real
   earlier on a line moved every later reading on it to the wrong form.
 - `pact_gas_estimate` lists at most 500 readings (`measurementsTruncated`,
   `measurementCount`); the maximum, the sum and `overLimit` cover every
-  reading looked up, and a run that names more than 5,000 source positions
-  says its numbers are incomplete (`positionLimitHit`). A file printing several hundred thousand readings made the tool
+  reading looked up. A result that could not look a reading up — more
+  than 5,000 places one could come from, or output from a file that cannot
+  be read — says its numbers are incomplete (`positionLimitHit`,
+  `unreadSources`). A file printing several hundred thousand readings made the tool
   fail with a stack overflow.
 - A reading that is only compared and never printed cannot be reported;
   when a file yields no reading at all, the warning says so.

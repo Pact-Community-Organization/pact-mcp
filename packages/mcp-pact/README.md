@@ -110,14 +110,17 @@ printed:
 (env-gasmodel "table")
 (env-gaslimit 150000)
 
-(env-gas 0)                         ; reset
-(coin.transfer "alice" "bob" 1.0)   ; the call being measured
-(env-gas)                           ; the reading
+(env-gas 0)
+(coin.transfer "alice" "bob" 1.0)
+(env-gas)
 
 (env-gas 0)
 (coin.transfer "alice" "bob" 1.0)
 (print (format "GAS transfer: {} of {}" [(env-gas) 150000]))
 ```
+
+`(env-gas 0)` resets the meter, the call is what gets measured, and
+`(env-gas)` is the reading.
 
 ```jsonc
 // arguments
@@ -139,8 +142,9 @@ printed:
 }
 ```
 
-- A reading is labelled with the code line before it, or with a comment
-  written after it: `(env-gas) ; transfer`.
+- A top-level reading is labelled with a comment written after it
+  (`(env-gas) ; transfer`); failing that with the code before it on its
+  line; failing that with the code line above.
 - **Printed readings are read from the source, not from the wording.**
   pact reports where a printed line came from. When the source there is
   `(print (format "<template>" [<arguments>]))`, each `{}` on the line is
@@ -148,8 +152,9 @@ printed:
   - a `{}` whose expression is `(env-gas)`, written in that argument list,
     is a reading. In `"gas: 412, limit: 150000"`, `"gas 412, step 2"` or
     `"GAS claim: 412 / 150000"` the reading is 412 because of where it came
-    from, not where it stands. The rest of the line, without the word
-    `gas`, is the label.
+    from, not where it stands. Its label is the text before the number,
+    without the word `gas` (the text after the last value, when nothing
+    comes before).
   - Failing that, a template that names `gas` and has exactly one `{}`,
     filled by anything but a literal — a name bound earlier, as in
     `(let ((g (env-gas))) (print (format "GAS claim: {}" [g])))`, a
@@ -177,11 +182,13 @@ printed:
   characters long, and what it printed is one line of at most 500
   characters; a template using an escape other than `\"` or `\\` is not
   read. Anything else that mentions gas goes to `otherGasLines`.
-- Limits of one run: source files over 8 MiB are not opened (64 MiB in
-  all), and at most 5,000 distinct source positions are looked up. When a
-  run reports more, the result carries `positionLimitHit` and a warning
-  that begins `Incomplete:` — the readings past the limit are missing from
-  `maxGas`, `totalGas` and `overLimit`.
+- Limits of one run: a source file outside the workspace or over 8 MiB is
+  not read (64 MiB in all), and at most 5,000 distinct places a reading
+  could come from — whole numbers at the top level, single printed lines —
+  are looked up. When either limit costs a reading its lookup, the result
+  says so: `unreadSources` names the files, `positionLimitHit` marks the
+  other case, and the warning begins `Incomplete:`. Readings taken there
+  are missing from `maxGas`, `totalGas` and `overLimit`.
 - The trace is text the file under test also writes to, so a file can
   print text that reads as pact's own output and attach any number to one
   of its `(env-gas)` forms. Readings are what a file reports about itself.
@@ -189,7 +196,8 @@ printed:
   proportion to pact's output and to the source files it names, within the
   limits above.
 - Readings in a file loaded by the one you name are found, with their
-  file, named relative to the workspace.
+  file, named relative to the workspace — when that file is inside the
+  workspace and within the limits above.
 - Without `(env-gasmodel "table")` every reading is 0, and the result says
   so. The tool does not add readings to the file.
 - REPL gas measures the code alone. A transaction on a node costs more: on

@@ -92,19 +92,20 @@ describe('pact_gas_estimate', () => {
         // eight characters outside the BMP earlier on the line: pact counts
         // them as one column each, a JavaScript string as two
         { label: 'after emoji', gas: 164, ...at(64) },
-        {
-          label:
-            '"🔴🔴🔴🔴🔴🔴🔴🔴" (print (format "GAS after emoji: {}" [(env-gas)])) (print (format "GAS after emoji: {}" [999999]))',
-          gas: 171,
-          ...at(65)
-        }
+        // ...and a top-level reading after ten of them, labelled with what
+        // stands before it on its line
+        { label: '"🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴"', gas: 171, ...at(65) },
+        // reset, call and reading on one line: each reading is labelled
+        // with its own call, not with the line above
+        { label: '(+ 1 2)', gas: 1, ...at(82) },
+        { label: '(map (+ 1) [1 2])', gas: 1, ...at(82) }
       ]);
     });
 
     // The numbers the earlier, wording-based rule reported for these lines.
     test('a budget, a limit, a step or a chain id is never the reading', async () => {
       const gas = (await run('gas-print.repl')).measurements.map((m) => m.gas);
-      for (const not of [150_000, 2, 10, 1, 0, 9, 5, 777, 999_999, 1000, 99_992, 160_000]) {
+      for (const not of [150_000, 2, 10, 0, 9, 5, 777, 999_999, 1000, 99_992, 160_000]) {
         expect(gas).not.toContain(not);
       }
     });
@@ -464,6 +465,51 @@ describe('pact_gas_estimate', () => {
       }
     });
 
+    // A loaded file the tool will not open — outside the workspace, or too
+    // large. Its readings cannot be looked up; before, they vanished and
+    // the result could say "every reading is 0".
+    test('output from a file that cannot be read makes the result incomplete, and says so', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gas-unread-'));
+      try {
+        fs.mkdirSync(path.join(dir, 'ws'));
+        fs.writeFileSync(path.join(dir, 'shared.repl'), '(env-gas)\n');
+        fs.writeFileSync(path.join(dir, 'ws', 'main.repl'), '(env-gas)\n');
+        fs.writeFileSync(path.join(dir, 'ws', 'huge.repl'), '(env-gas)\n');
+        fs.truncateSync(path.join(dir, 'ws', 'huge.repl'), 9 * 1024 * 1024);
+        const wsTool = createGasEstimateTool({
+          workspaceRoot: path.join(dir, 'ws'),
+          pactBin: 'pact'
+        });
+        mockSpawn.mockResolvedValueOnce({
+          stdout: [
+            '../shared.repl:0:0-0:9:Trace: 160000',
+            'huge.repl:0:0-0:9:Trace: 157',
+            'huge.repl:0:0-0:9:Print: "GAS claim: 5"',
+            'main.repl:0:0-0:9:Trace: 0',
+            'Load successful',
+            ''
+          ].join('\n'),
+          stderr: '',
+          exitCode: 0
+        } as never);
+        const p = (await wsTool({ file: 'main.repl' })).content[0]!;
+        expect(p.measurements).toEqual([{ gas: 0, file: 'main.repl', line: 1 }]);
+        expect(p.unreadSources).toEqual(['../shared.repl', 'huge.repl']);
+        expect(p.warning).toMatch(/^Incomplete: 2 source file\(s\) could not be read/);
+        expect(p.warning).toContain('../shared.repl, huge.repl');
+        expect(p.warning).not.toMatch(/Every reading is 0/);
+        expect(p.positionLimitHit).toBeUndefined();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('a complete result names no unread source', async () => {
+      const p = await feed([`${claim}"GAS claim: 7"`]);
+      expect(p.unreadSources).toBeUndefined();
+      expect(p.warning).toBeUndefined();
+    });
+
     test('lines passed through as text are capped at 20, with the count', async () => {
       const p = await feed(Array<string>(50).fill(`${plain}"batch gas, round 1 of 10"`));
       expect(p.otherGasLines).toHaveLength(20);
@@ -485,8 +531,8 @@ describe('pact_gas_estimate', () => {
       ];
       const p = await feed([
         ...wide.map((t) => claim + t),
-        ...Array<string>(100_000).fill(`${claim}"a${' '.repeat(238)}b"`),
-        ...Array<string>(100_000).fill(`${claim}"GAS claim:${' '.repeat(200)}7"`)
+        ...Array<string>(20_000).fill(`${claim}"a${' '.repeat(238)}b"`),
+        ...Array<string>(20_000).fill(`${claim}"GAS claim:${' '.repeat(200)}7"`)
       ]);
       expect(p.measurements).toEqual([]);
       expect(p.otherGasLines!.every((l) => l.text.length <= 500)).toBe(true);

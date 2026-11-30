@@ -127,11 +127,17 @@ export interface GasEstimateResult {
   /** How many such lines there were, when more than are listed. */
   otherGasLineCount?: number;
   /**
-   * Present when the run named more source positions than are looked up
-   * (5,000): readings from the positions past that are missing from
-   * everything above.
+   * Present when more places a reading could come from were reported than
+   * are looked up (5,000): readings from the places past that are missing
+   * from everything above.
    */
   positionLimitHit?: true;
+  /**
+   * Source files the run reported output from that could not be read —
+   * outside the workspace, over 8 MiB, or past the run's limits (the first
+   * 10). Readings taken in them are missing from everything above.
+   */
+  unreadSources?: string[];
   warning?: string;
   /** Interpreter error, when the file did not load. */
   interpreterError?: string;
@@ -158,7 +164,7 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
     const source = createSourceReader(target.cwd);
     // What a file prints is its own to choose, so the lists are capped;
     // the maximum, the sum and overLimit still cover every reading found.
-    const budget: PositionBudget = { used: 0, hit: false };
+    const budget: PositionBudget = { used: 0, hit: false, unread: new Set() };
     const printed = createPrintReader(source, budget);
     const envGas = createEnvGasReader(source, budget);
     const measurements: GasMeasurement[] = [];
@@ -220,6 +226,10 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
       if (others > otherGasLines.length) result.otherGasLineCount = others;
     }
     if (budget.hit) result.positionLimitHit = true;
+    if (budget.unread.size > 0) {
+      result.unreadSources = [...budget.unread].slice(0, MAX_UNREAD_LISTED);
+    }
+    const incomplete = budget.hit || budget.unread.size > 0;
     if (outcome.error) result.interpreterError = capText(outcome.error);
     if (found === 0) {
       result.warning =
@@ -230,14 +240,25 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
     } else {
       result.maxGas = maxGas;
       result.totalGas = totalGas;
-      if (result.maxGas === 0) {
+      if (result.maxGas === 0 && !incomplete) {
         result.warning =
           'Every reading is 0: the file does not meter gas. Add (env-gasmodel "table") and (env-gaslimit 150000) before the first reading.';
       }
     }
-    if (budget.hit) {
+    if (incomplete) {
+      const why: string[] = [];
+      if (budget.hit) {
+        why.push(
+          `more than ${MAX_POSITIONS} places a reading could come from were reported, and those past that were not looked up`
+        );
+      }
+      if (budget.unread.size > 0) {
+        why.push(
+          `${budget.unread.size} source file(s) could not be read (outside the workspace, over 8 MiB, or past the run's limits): ${result.unreadSources!.join(', ')}`
+        );
+      }
       result.warning =
-        `Incomplete: the run reported more than ${MAX_POSITIONS} distinct source positions, and readings from the positions past that were not looked up. maxGas, totalGas and overLimit do not cover them. Split the file.` +
+        `Incomplete: ${why.join('; ')}. Readings taken there are missing: maxGas, totalGas and overLimit do not cover them.` +
         (result.warning ? ' ' + result.warning : '');
     }
     return { content: [result] };
@@ -393,11 +414,16 @@ const GAS_WORDS = /\bgas(?:-probe)?(?![A-Za-z0-9_-])/gi;
 /** `(env-gas)`, with nothing but ASCII blanks inside the brackets. */
 const ENV_GAS = /^\([ \t\r\n]*env-gas[ \t\r\n]*\)$/;
 
-/** Source positions looked up so far, shared by both readers of a run. */
+/** What both readers of a run share: positions looked up, and what could not be. */
 interface PositionBudget {
   used: number;
   hit: boolean;
+  /** Files output was reported from that could not be read, as results name them. */
+  unread: Set<string>;
 }
+
+/** Most unread files named in one result. */
+const MAX_UNREAD_LISTED = 10;
 
 /** Whether another position may be looked up; records it when not. */
 function takePosition(budget: PositionBudget): boolean {
@@ -435,11 +461,24 @@ function createEnvGasReader(source: SourceReader, budget: PositionBudget): EnvGa
     const { startLine, startCol, endLine, endCol } = entry.span;
     if (startLine !== endLine) return null;
     const file = source.open(entry.file);
-    const form = file?.slice(startLine, startCol, endCol, 64);
-    if (!file || !form || !ENV_GAS.test(form)) return null;
-    let label = trailingComment(
-      file.slice(startLine, endCol, null, Number.MAX_SAFE_INTEGER) ?? ''
-    );
+    if (!file) {
+      budget.unread.add(source.name(entry.file));
+      return null;
+    }
+    const form = file.slice(startLine, startCol, endCol, 64);
+    if (!form || !ENV_GAS.test(form)) return null;
+    let label =
+      trailingComment(
+        file.slice(startLine, endCol, null, Number.MAX_SAFE_INTEGER) ?? ''
+      ) ??
+      sameLineCode(
+        file.slice(
+          startLine,
+          Math.max(0, startCol - MAX_LABEL_SOURCE),
+          startCol,
+          MAX_LABEL_SOURCE
+        ) ?? ''
+      );
     if (label === undefined) {
       const key = `${file.name}\0${startLine}`;
       if (!before.has(key)) before.set(key, precedingCode(file.lines, startLine));
@@ -474,6 +513,19 @@ function precedingCode(lines: string[], index: number): string | undefined {
     return text.length > 120 ? text.slice(0, 120) + '…' : text;
   }
   return undefined;
+}
+
+/**
+ * What stands before a reading on its own line: the code it measured, when
+ * a file keeps reset, call and reading on one line. Earlier readings on the
+ * line and `(env-gas N)` resets are left out.
+ */
+function sameLineCode(before: string): string | undefined {
+  const lastReading = before.lastIndexOf('(env-gas)');
+  const text = (lastReading < 0 ? before : before.slice(lastReading + 9))
+    .replace(/\(env-gas [0-9]{1,16}\)/g, ' ')
+    .trim();
+  return text.length > 0 && !text.startsWith(';') ? text : undefined;
 }
 
 /** The text of a `; comment` following the reading on its line, if any. */
@@ -538,7 +590,9 @@ function createPrintReader(source: SourceReader, budget: PositionBudget): PrintR
     const known = forms.get(key);
     if (known !== undefined) return known;
     if (!takePosition(budget)) return null;
-    const text = sourceRange(source.open(entry.file), entry.span);
+    const file = source.open(entry.file);
+    if (!file) budget.unread.add(source.name(entry.file));
+    const text = sourceRange(file, entry.span);
     const parsed =
       text === null || !isPlainAscii(text) ? null : parsePrintFormat(text);
     forms.set(key, parsed);
@@ -729,7 +783,7 @@ function tidyLabel(text: string): string | undefined {
   let a = 0;
   let b = label.length;
   while (a < b && !/[\p{L}\p{N}([{"']/u.test(label[a]!)) a++;
-  while (b > a && !/[\p{L}\p{N})\]}"']/u.test(label[b - 1]!)) b--;
+  while (b > a && !/[\p{L}\p{N})\]}"'%]/u.test(label[b - 1]!)) b--;
   label = label.slice(a, b);
   return /[\p{L}\p{N}]/u.test(label) ? label : undefined;
 }

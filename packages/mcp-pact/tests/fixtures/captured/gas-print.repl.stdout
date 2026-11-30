@@ -48,4 +48,10 @@ gas-print.repl:73:0-73:45:Print: "GAS claim — 179"
 gas-print.repl:74:0-74:54:Print: "GAS two
 lines: 182"
 gas-print.repl:77:0-77:43:Print: "gas limit: [160000]"
+gas-print.repl:81:0-81:11:Trace: "Set gas to 0"
+gas-print.repl:81:12-81:19:Trace: 3
+gas-print.repl:81:20-81:29:Trace: 1
+gas-print.repl:81:30-81:41:Trace: "Set gas to 0"
+gas-print.repl:81:42-81:59:Trace: [2 3]
+gas-print.repl:81:60-81:69:Trace: 1
 Load successful
