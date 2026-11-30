@@ -5,6 +5,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { validateEnv } from '../src/env-allowlist.js';
 
+// Keep the suite out of the operator's real audit log, and let it assert
+// what validation does and does not record.
+const auditLog = vi.hoisted(() => vi.fn());
+vi.mock('../src/audit-log.js', () => ({
+  createAuditLogger: () => ({ log: auditLog, getLogPath: () => '/dev/null' })
+}));
+
 // Mock process.env for testing
 const originalEnv = process.env;
 
@@ -75,6 +82,32 @@ describe('env-allowlist', () => {
       expect(result.env.UNKNOWN_VAR2).toBe('value2');
       expect(result.unknown).toEqual(['UNKNOWN_VAR1', 'UNKNOWN_VAR2']);
       expect(result.rejected).toEqual([]);
+    });
+
+    it('does not write unknown variables to the audit log in permissive mode', () => {
+      process.env = {
+        NODE_ENV: 'test',
+        SOME_OTHER_TOOLS_TOKEN_NAME: 'x',
+        EDITOR: 'vi'
+      };
+
+      validateEnv({ allowed: [], strict: false });
+
+      expect(auditLog).not.toHaveBeenCalled();
+    });
+
+    it('still records a rejected variable in strict mode', () => {
+      process.env = { NODE_ENV: 'test', UNKNOWN_VAR: 'value' };
+
+      expect(() => validateEnv({ allowed: [], strict: true })).toThrow(
+        'Process.exit called with code 13'
+      );
+      expect(auditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          inputHash: 'rejected:UNKNOWN_VAR',
+          exitStatus: 'ENV_VAR_REJECTED'
+        })
+      );
     });
 
     it('should reject unknown variables in strict mode', () => {

@@ -30,7 +30,7 @@ baseline, and no tool ever touches a private key.
 | Server | Install | Tools | What it does |
 |--------|---------|-------|--------------|
 | **Pact Tooling** — [`@pact-community/mcp-pact`](packages/mcp-pact/) | [![npm](https://img.shields.io/npm/v/@pact-community/mcp-pact.svg)](https://www.npmjs.com/package/@pact-community/mcp-pact) | 6 | REPL test runs, critical-trap scanning, gas estimation, interface diff, format checks |
-| **Chainweb API** — [`@pact-community/mcp-chainweb`](packages/mcp-chainweb/) | [![npm](https://img.shields.io/npm/v/@pact-community/mcp-chainweb.svg)](https://www.npmjs.com/package/@pact-community/mcp-chainweb) | 11 | `/local` simulation, pre-signed `/send`, poll, table reads, SPV proofs, module deploys |
+| **Chainweb API** — [`@pact-community/mcp-chainweb`](packages/mcp-chainweb/) | [![npm](https://img.shields.io/npm/v/@pact-community/mcp-chainweb.svg)](https://www.npmjs.com/package/@pact-community/mcp-chainweb) | 11 | Read chain state, simulate, build transactions for external signing, submit and follow them, SPV proofs |
 
 Both are listed in the official
 [MCP registry](https://registry.modelcontextprotocol.io) as
@@ -106,31 +106,40 @@ Each server's README documents its full tool list and environment variables:
 2. **Add the servers** to your client with the config above, pointing
    `PACT_COMMUNITY_WORKSPACE_ROOT` at your contract project.
 3. **Ask your agent:**
-   - *"Scan `contracts/token.pact` for critical Pact 5 traps"* — flags non-binary
-     `+`, DB reads inside `enforce`, built-in shadowing, and more.
+   - *"Scan `contracts/token.pact` for Pact 5 traps"* — flags operators called
+     with three arguments, writes inside `try`, native shadowing, governance
+     that always passes, and more, ignoring comments and strings.
    - *"Run `tests/token.repl` and summarize the failures"* — executes the file
-     with the real Pact interpreter and parses the results.
+     with the real Pact interpreter and returns how many expectations ran and
+     each failure with its file and line.
+   - *"How much gas does `tests/gas.repl` measure?"* — reads every
+     `(env-gas)` reading the file takes, labelled with the call it measured.
    - *"Diff the public interface of `token.pact` against `token-v2.pact`"* —
      reports added/removed/changed functions and whether the change is breaking.
    - *"What's the current block height on chain 0?"* — queries a Chainweb node.
 
 Everything in Pact Tooling works with just the CLI — no node required. Chainweb
 API works against any Chainweb-compatible node: point
-`PACT_COMMUNITY_CHAINWEB_BASE_URL` at your devnet, or use the read-only
-`testnet06` / `mainnet` profiles to query public networks.
+`PACT_COMMUNITY_CHAINWEB_BASE_URL` at your devnet (any port on `localhost`)
+and set `PACT_COMMUNITY_CHAINWEB_NETWORK_ID` to the network id its `/info`
+reports, or use the read-only `testnet06` / `mainnet` profiles to query public
+networks.
 
 ## Security
 
 Both servers enforce the same tested baseline (details in [SECURITY.md](SECURITY.md)):
 
-- **No private keys, ever.** `chainweb_send`, `chainweb_deploy_module`, and
-  `chainweb_continue_pact` require transactions to be signed externally (Ledger,
-  `@kadena/client`, …) and passed in pre-signed.
-- **Read-only public networks.** The `testnet06` and `mainnet` profiles block
-  every write tool with `PROFILE_WRITE_BLOCKED`.
-- **Audit logging** of every tool call with SHA-256 input hashes (never raw
-  inputs).
-- **Prompt-injection stripping** on all tool output before it reaches the model.
+- **No private keys, ever.** The servers build and simulate transactions and
+  hand back an unsigned `{ cmd, hash }`. Signing happens outside (Ledger, a
+  wallet, `@kadena/client`); `chainweb_send` submits what you signed.
+- **Read-only public networks.** On the `testnet06` and `mainnet` profiles
+  the server reads and simulates only; anything that builds or submits a
+  transaction answers `PROFILE_WRITE_BLOCKED`.
+- **Audit logging** of every tool call with a SHA-256 of its arguments —
+  never the arguments or any part of them.
+- **Prompt-injection stripping** on every tool result, successful or not,
+  before it reaches the model. A result that was altered says so
+  (`sanitized: true`).
 - **Tool-schema locking** — a server refuses to start if its tool schemas drift.
 - **Network and filesystem allowlists**, no shell execution, and refusal to run
   as root.

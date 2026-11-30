@@ -160,23 +160,33 @@ describe('server', () => {
 });
 
 describe('traps-catalog resource', () => {
-  test('readTrapsResource returns 1 JSON content entry with 5 traps', async () => {
+  test('readTrapsResource returns 1 JSON content entry with every rule the scanner has', async () => {
     const result = await readTrapsResource();
     expect(result.contents).toHaveLength(1);
     const c = result.contents[0]!;
     expect(c.uri).toBe(TRAPS_RESOURCE_URI);
     expect(c.mimeType).toBe('application/json');
     const parsed = JSON.parse(c.text as string);
-    expect(parsed.version).toBe('1.0.0');
-    expect(parsed.traps.length).toBe(5);
+    expect(parsed.version).toBe('2.0.0');
     const kinds = parsed.traps.map((t: { kind: string }) => t.kind).sort();
     expect(kinds).toEqual([
       'BARE_PACT_ID',
       'BUILTIN_SHADOW',
+      'DEPRECATED_GUARD',
       'ENFORCE_DB_READ',
-      'NON_BINARY_PLUS',
-      'TRY_DML'
+      'GOVERNANCE_ALWAYS_TRUE',
+      'NON_BINARY_OPERATOR',
+      'TRY_DML',
+      'UNREADABLE_CHARACTER'
     ]);
+    // Only what is certain to break is critical.
+    const severity = Object.fromEntries(
+      parsed.traps.map((t: { kind: string; severity: string }) => [t.kind, t.severity])
+    );
+    expect(severity['ENFORCE_DB_READ']).toBe('medium');
+    for (const t of parsed.traps as Array<{ reference: string }>) {
+      expect(t.reference).toMatch(/^https:\/\/github\.com\/Pact-Community-Organization\//);
+    }
   });
 });
 

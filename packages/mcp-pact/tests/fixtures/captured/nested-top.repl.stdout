@@ -1,0 +1,9 @@
+nested-top.repl:1:0-1:26:Trace: "Loading nested/inner.repl..."
+nested/inner.repl:1:0-1:20:Trace: "Expect: success inner"
+nested/inner.repl:2:0-2:22:Trace: "Set gas model to table-based cost model"
+nested/inner.repl:3:0-3:21:Trace: "Set gas limit to 150000"
+nested/inner.repl:4:0-4:11:Trace: "Set gas to 0"
+nested/inner.repl:5:0-5:7:Trace: 3
+nested/inner.repl:6:0-6:9:Trace: 1
+nested-top.repl:2:0-2:26:Trace: "FAILURE: outer fails expected: 1, received: 2"
+nested-top.repl:2:0-2:26:FAILURE: outer fails expected: 1, received: 2

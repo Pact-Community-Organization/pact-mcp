@@ -41,9 +41,12 @@ describe('unwrapPactValue', () => {
     );
   });
 
-  test('{decimal: N} (plain number) returns the number', () => {
-    expect(unwrapPactValue({ decimal: 5 })).toBe(5);
-    expect(unwrapPactValue({ decimal: 3.14 })).toBe(3.14);
+  // A node wraps a decimal only when a JSON number cannot hold it, and then
+  // as a string. {"decimal": <number>} on the wire is an object whose field
+  // is named `decimal`.
+  test('{decimal: N} with a number is an ordinary object, not a wrapper', () => {
+    expect(unwrapPactValue({ decimal: 5 })).toEqual({ decimal: 5 });
+    expect(unwrapPactValue({ decimal: 3.14 })).toEqual({ decimal: 3.14 });
   });
 
   test('{time: "..."} returns the string', () => {
@@ -97,10 +100,80 @@ describe('unwrapPactValue', () => {
     expect(unwrapPactValue(new Date(0))).toBe(String(new Date(0)));
   });
 
-  test('{int: ...} non-string non-number is returned as-is string', () => {
-    // Defensive: we never throw, caller sees raw.
-    const out = unwrapPactValue({ int: null as unknown });
-    // null input to unwrapInt returns `null as string` — we just want no throw.
-    expect(out).toBeNull();
+  test('{int: null} is not an integer wrapper and is left as an object', () => {
+    expect(unwrapPactValue({ int: null as unknown })).toEqual({ int: null });
+  });
+
+  // Measured on mainnet01: an object literal {"time": (time "...")} came back
+  // as the string "[object Object]". A wrapper is its key AND a scalar
+  // payload; a single-field object that is merely NAMED like one is data.
+  test('a single-field object named like a wrapper keeps its structure', () => {
+    expect(
+      unwrapPactValue({ time: { time: '2026-01-01T00:00:00Z' } })
+    ).toEqual({ time: '2026-01-01T00:00:00Z' });
+    expect(unwrapPactValue({ int: { int: 5 } })).toEqual({ int: 5 });
+    expect(unwrapPactValue({ decimal: { decimal: '1.5' } })).toEqual({
+      decimal: '1.5'
+    });
+    expect(unwrapPactValue({ time: ['a', 'b'] })).toEqual({ time: ['a', 'b'] });
+    expect(unwrapPactValue({ decimal: { nested: { int: 2 } } })).toEqual({
+      decimal: { nested: 2 }
+    });
+  });
+
+  test('the real wrappers still unwrap', () => {
+    expect(unwrapPactValue({ int: 5 })).toBe(5);
+    expect(unwrapPactValue({ int: '123456789012345678901234567890' })).toBe(
+      '123456789012345678901234567890'
+    );
+    expect(unwrapPactValue({ decimal: '0.123456789012345678901234' })).toBe(
+      '0.123456789012345678901234'
+    );
+    expect(unwrapPactValue({ time: '2026-01-01T00:00:00Z' })).toBe(
+      '2026-01-01T00:00:00Z'
+    );
+  });
+
+  // Body of a /local result from a chainweb-node 3.2.1 devnet for an object
+  // holding real typed values next to objects that merely look like
+  // wrappers. This is the whole codec, as a node speaks it.
+  test('the wire forms a node emits, and their look-alikes (captured)', () => {
+    const wire = {
+      realWholeDecimal: 2,
+      userDecimalField: { decimal: 1.5 },
+      realDecimal: 1.5,
+      realInt: { int: 7 },
+      realTime: { time: '2026-01-01T00:00:00Z' },
+      realPreciseDecimal: { decimal: '0.1234567890123456789' },
+      userIntStringField: { int: '123' },
+      realBigInt: { int: '123456789012345678901234567890' },
+      userTimeStringField: { time: 'not a time' }
+    };
+    expect(unwrapPactValue(wire)).toEqual({
+      realWholeDecimal: 2,
+      userDecimalField: { decimal: 1.5 },
+      realDecimal: 1.5,
+      realInt: 7,
+      realTime: '2026-01-01T00:00:00Z',
+      realPreciseDecimal: '0.1234567890123456789',
+      // Indistinguishable on the wire from an integer wrapper: {"int":"123"}.
+      userIntStringField: 123,
+      realBigInt: '123456789012345678901234567890',
+      userTimeStringField: { time: 'not a time' }
+    });
+  });
+
+  test('a string under `int` that is not an integer is left as an object', () => {
+    expect(unwrapPactValue({ int: 'abc' })).toEqual({ int: 'abc' });
+    expect(unwrapPactValue({ decimal: 'abc' })).toEqual({ decimal: 'abc' });
+  });
+
+  test('{int: 1.5} is an object with a decimal field: integers are whole', () => {
+    expect(unwrapPactValue({ int: 1.5 })).toEqual({ int: 1.5 });
+  });
+
+  test('a field named "__proto__" stays a field', () => {
+    const out = unwrapPactValue(JSON.parse('{"__proto__": {"int": 1}, "y": 2}'));
+    expect(JSON.stringify(out)).toBe('{"__proto__":1,"y":2}');
   });
 });

@@ -29,7 +29,7 @@ describe('continue_pact: wrong-chain / bad-proof surfacing', () => {
     await mock.close();
   });
 
-  test('bad proof on cross-chain cont → submitted=false, no /send', async () => {
+  test('bad proof on cross-chain cont → no unsignedTx, no /send', async () => {
     mock.patch('localCont', {
       reqKey: 'rk',
       result: {
@@ -51,11 +51,10 @@ describe('continue_pact: wrong-chain / bad-proof surfacing', () => {
       step: 1,
       targetChainId: '5',
       proof: 'eyJwcm9vZiI6ImJhc2U2NCJ9',
-      signerKey: SIGNER_KEY,
-      sigs: [{ sig: 'a'.repeat(128) }]
+      signerKey: SIGNER_KEY
     });
 
-    expect(content[0]!.submitted).toBe(false);
+    expect(content[0]!.unsignedTx).toBeUndefined();
     expect(content[0]!.preflight.ok).toBe(false);
     expect(content[0]!.preflight.error).toMatch(/SPV proof|subject mismatch/i);
     const after = mock.requests.slice(before);

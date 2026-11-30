@@ -134,6 +134,80 @@ describe('profile base-url allowlists', () => {
     expect(config.additionalAllowedOrigins).toEqual([]);
   });
 
+  // A devnet listens on whatever port its compose file gives it. The
+  // operator names it; no tool takes a URL.
+  test.each([
+    'http://localhost:8095',
+    'http://127.0.0.1:8097',
+    'http://[::1]:9000',
+    'http://localhost'
+  ])('devnet accepts the loopback origin %s', (baseUrl) => {
+    process.env['PACT_COMMUNITY_CHAINWEB_BASE_URL'] = baseUrl;
+    const config = resolveConfig();
+    expect(config.baseUrl).toBe(baseUrl);
+    expect(config.allowedOrigins).toContain(new URL(baseUrl).origin);
+  });
+
+  test.each([
+    'https://localhost:8095',
+    'http://localhost.evil.com:8095',
+    'http://127.0.0.1.evil.com',
+    'http://10.0.0.5:8081',
+    'http://192.168.1.10:8081',
+    'http://0.0.0.0:8081',
+    'http://user@evil.com:8081'
+  ])('devnet refuses the non-loopback origin %s', (baseUrl) => {
+    process.env['PACT_COMMUNITY_CHAINWEB_BASE_URL'] = baseUrl;
+    const exitSpy = vi
+      .spyOn(process, 'exit')
+      .mockImplementation(((_code?: number) => {
+        throw new Error('__EXIT_MOCK__');
+      }) as never);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => resolveConfig()).toThrow('__EXIT_MOCK__');
+    expect(exitSpy).toHaveBeenCalledWith(13);
+  });
+
+  test('a loopback origin does not widen the allowlist beyond itself', () => {
+    process.env['PACT_COMMUNITY_CHAINWEB_BASE_URL'] = 'http://localhost:8095';
+    const config = resolveConfig();
+    expect(config.allowedOrigins).toEqual([
+      'http://localhost:8081',
+      'http://localhost:8082',
+      'http://localhost:8083',
+      'http://localhost:8095'
+    ]);
+  });
+
+  // The devnet profile may submit, and a loopback port can forward anywhere.
+  // A transaction carries its network id, so refusing a public id here is
+  // what keeps a devnet-profile server from ever writing to a public chain.
+  test.each(['mainnet01', 'testnet04', 'testnet06', 'MAINNET01', 'mainnet'])(
+    'devnet profile refuses the public network id %s',
+    (networkId) => {
+      process.env['PACT_COMMUNITY_CHAINWEB_BASE_URL'] = 'http://127.0.0.1:1848';
+      process.env['PACT_COMMUNITY_CHAINWEB_NETWORK_ID'] = networkId;
+      const exitSpy = vi
+        .spyOn(process, 'exit')
+        .mockImplementation(((_code?: number) => {
+          throw new Error('__EXIT_MOCK__');
+        }) as never);
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      expect(() => resolveConfig()).toThrow('__EXIT_MOCK__');
+      expect(exitSpy).toHaveBeenCalledWith(13);
+      expect(errSpy.mock.calls.flat().join(' ')).toContain('public network');
+    }
+  );
+
+  test.each(['development', 'recap-development', 'fast-development'])(
+    'devnet profile accepts the devnet network id %s',
+    (networkId) => {
+      process.env['PACT_COMMUNITY_CHAINWEB_BASE_URL'] = 'http://localhost:8095';
+      process.env['PACT_COMMUNITY_CHAINWEB_NETWORK_ID'] = networkId;
+      expect(resolveConfig().networkId).toBe(networkId);
+    }
+  );
+
   test('resolves testnet06 profile with official API origin', () => {
     process.env['PACT_COMMUNITY_CHAINWEB_MODE'] = 'testnet06';
     process.env['PACT_COMMUNITY_CHAINWEB_PROFILE'] = 'testnet06';

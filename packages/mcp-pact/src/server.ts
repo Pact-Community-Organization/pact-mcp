@@ -3,7 +3,7 @@
  * @description Applies pact-mcp security baseline then registers six
  *              tools (pact_repl_run, pact_module_scan, pact_repl_run_many,
  *              pact_gas_estimate, pact_interface_diff, pact_fmt_check) and
- *              one resource (pact://traps) on the SDK 1.18 McpServer API.
+ *              one resource (pact://traps).
  */
 
 import fs from 'node:fs';
@@ -13,6 +13,9 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import {
   createAuditLogger,
+  hashInput,
+  sanitizeDeep,
+  sanitizeToolOutput,
   validateEnv,
   verifyToolsLock,
   resolveLockfilePath,
@@ -55,7 +58,7 @@ import {
 } from './resources/traps-catalog.js';
 
 export const SERVER_NAME = 'pact-community-pact';
-export const SERVER_VERSION = '0.3.0';
+export const SERVER_VERSION = '0.4.0';
 
 /** Environment variables the server accepts from its parent process. */
 export const ALLOWED_ENV = [
@@ -114,9 +117,9 @@ export function resolveConfig(): ResolvedConfig {
   // 2. Audit log initialisation (stateless side effect — ensures directory).
   createAuditLogger(SERVER_NAME);
 
-  // 3. Env allowlist validation (non-strict — unknown vars logged + stripped,
-  //    not process.exit — the allowlist is enforced again below when building
-  //    the child env, which is what actually matters for sandboxing).
+  // 3. Env validation (non-strict: unknown variables are neither refused nor
+  //    logged). The allowlist that matters is the one below, which decides
+  //    what the pact child process is given.
   const envResult = validateEnv({ allowed: ALLOWED_ENV, strict: false });
 
   const workspaceRoot = envResult.env['PACT_COMMUNITY_WORKSPACE_ROOT'];
@@ -176,6 +179,15 @@ export function resolveConfig(): ResolvedConfig {
   return { workspaceRoot, pactBin, lockfilePath, childEnv };
 }
 
+const INSTRUCTIONS = [
+  'Pact 5 tools for the .pact and .repl files of one workspace. Every path is relative to the workspace root.',
+  'pact_repl_run runs a .repl test file and returns how many expectations ran, each failure with its file and line, and any interpreter error. success=true means it loaded, exited 0 and no expectation failed. A warning that no expectations ran means the file verified nothing.',
+  'pact_repl_run_many runs several files in order and returns one compact entry per file.',
+  'pact_gas_estimate reads the gas a .repl file measures with top-level (env-gas) calls: (env-gasmodel "table") (env-gaslimit 150000) (env-gas 0) <call> (env-gas).',
+  'pact_module_scan checks a .pact file for known Pact 5 traps. It is a pattern check, not a proof: a clean scan does not mean the module is safe. shadowCheck says whether native shadowing was checked exactly (by pact) or by a short list.',
+  'Line numbers are 1-based. A test that passes in the REPL is not evidence about a live node: cross-chain steps, gas payment and some read-only rules behave differently on chain.'
+].join('\n');
+
 /**
  * Build (but do not connect) an McpServer with tools + resource
  * registered. Exposed so integration tests and bin.ts share a single codepath.
@@ -185,27 +197,18 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
 
   const mcp = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
-    { capabilities: { tools: {}, resources: {} } }
+    { capabilities: { tools: {}, resources: {} }, instructions: INSTRUCTIONS }
   );
 
-  const replRun = createReplRunTool({
+  const runner = {
     workspaceRoot: config.workspaceRoot,
     pactBin: config.pactBin,
     childEnv: config.childEnv
-  });
-  const moduleScan = createModuleScanTool({
-    workspaceRoot: config.workspaceRoot
-  });
-  const replRunMany = createReplRunManyTool({
-    workspaceRoot: config.workspaceRoot,
-    pactBin: config.pactBin,
-    childEnv: config.childEnv
-  });
-  const gasEstimate = createGasEstimateTool({
-    workspaceRoot: config.workspaceRoot,
-    pactBin: config.pactBin,
-    childEnv: config.childEnv
-  });
+  };
+  const replRun = createReplRunTool(runner);
+  const moduleScan = createModuleScanTool(runner);
+  const replRunMany = createReplRunManyTool(runner);
+  const gasEstimate = createGasEstimateTool(runner);
   const interfaceDiff = createInterfaceDiffTool({
     workspaceRoot: config.workspaceRoot
   });
@@ -218,7 +221,7 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
     {
       title: 'Run Pact REPL file',
       description:
-        'Execute a single .repl file via the pact binary and parse Load/expect/gas output. Local-only.',
+        'Run one .repl test file with the pact interpreter. Returns success, the number of expectations that ran and passed, each failure with its file and line, and any interpreter error. Local only.',
       inputSchema: ReplRunInputShape,
       annotations: {
         readOnlyHint: false,
@@ -227,39 +230,23 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
         openWorldHint: false
       }
     },
-    async (args) => {
-      const startedAt = Date.now();
-      try {
-        const result = await replRun(args);
-        const payload = result.content[0] as ReplRunResult;
-        auditLog.log({
-          tool: 'pact_repl_run',
-          inputHash: hashArgs(args),
-          exitStatus: payload.exitCode ?? -1,
-          durationMs: Date.now() - startedAt
-        });
+    async (args) =>
+      wrap(auditLog, 'pact_repl_run', args, async () => {
+        const payload = (await replRun(args)).content[0] as ReplRunResult;
         return {
-          content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+          payload,
+          exitStatus: payload.exitCode ?? -1,
           isError: !payload.success
         };
-      } catch (error) {
-        auditLog.log({
-          tool: 'pact_repl_run',
-          inputHash: hashArgs(args),
-          exitStatus: errorCode(error),
-          durationMs: Date.now() - startedAt
-        });
-        throw error;
-      }
-    }
+      })
   );
 
   mcp.registerTool(
     'pact_module_scan',
     {
-      title: 'Scan Pact module for critical traps',
+      title: 'Scan Pact module for known traps',
       description:
-        'Static-analyze a .pact file for the 5 critical Pact 5 traps (non-binary +, try DML, enforce DB read, builtin shadow, bare pact-id).',
+        'Check a .pact file for known Pact 5 traps: operators called with more than two arguments, database writes inside try, table reads inside enforce, bindings that shadow a native, pact-id used as an access check, governance that always passes, deprecated guards. Comments and strings are ignored. A pattern check, not a security review.',
       inputSchema: ModuleScanInputShape,
       annotations: {
         readOnlyHint: true,
@@ -268,31 +255,11 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
         openWorldHint: false
       }
     },
-    async (args) => {
-      const startedAt = Date.now();
-      try {
-        const result = await moduleScan(args);
-        const payload = result.content[0] as ModuleScanResult;
-        auditLog.log({
-          tool: 'pact_module_scan',
-          inputHash: hashArgs(args),
-          exitStatus: 0,
-          durationMs: Date.now() - startedAt
-        });
-        return {
-          content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
-          isError: payload.hasCritical
-        };
-      } catch (error) {
-        auditLog.log({
-          tool: 'pact_module_scan',
-          inputHash: hashArgs(args),
-          exitStatus: errorCode(error),
-          durationMs: Date.now() - startedAt
-        });
-        throw error;
-      }
-    }
+    async (args) =>
+      wrap(auditLog, 'pact_module_scan', args, async () => {
+        const payload = (await moduleScan(args)).content[0] as ModuleScanResult;
+        return { payload, exitStatus: 0, isError: !payload.passed };
+      })
   );
 
   mcp.registerTool(
@@ -300,7 +267,7 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
     {
       title: 'Run multiple Pact REPL files',
       description:
-        'Sequentially execute a batch of .repl files and return per-file + aggregate results. Optional fail-fast. Local-only.',
+        'Run several .repl files one after another. Returns, per file, whether it passed, its expectation counts, failures and errors, plus totals. Optional fail-fast. Local only.',
       inputSchema: ReplRunManyInputShape,
       annotations: {
         readOnlyHint: false,
@@ -309,73 +276,41 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
         openWorldHint: false
       }
     },
-    async (args) => {
-      const startedAt = Date.now();
-      try {
-        const result = await replRunMany(args);
-        const payload = result.content[0] as ReplRunManyResult;
-        const anyFail = payload.summary.failed > 0;
-        auditLog.log({
-          tool: 'pact_repl_run_many',
-          inputHash: hashArgs(args),
-          exitStatus: anyFail ? 1 : 0,
-          durationMs: Date.now() - startedAt
-        });
-        return {
-          content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
-          isError: anyFail
-        };
-      } catch (error) {
-        auditLog.log({
-          tool: 'pact_repl_run_many',
-          inputHash: hashArgs(args),
-          exitStatus: errorCode(error),
-          durationMs: Date.now() - startedAt
-        });
-        throw error;
-      }
-    }
+    async (args) =>
+      wrap(auditLog, 'pact_repl_run_many', args, async () => {
+        const payload = (await replRunMany(args))
+          .content[0] as ReplRunManyResult;
+        // A batch that did not run every file to a pass is not a pass.
+        const incomplete =
+          payload.summary.failed > 0 || payload.summary.notRun > 0;
+        return { payload, exitStatus: incomplete ? 1 : 0, isError: incomplete };
+      })
   );
 
   mcp.registerTool(
     'pact_gas_estimate',
     {
-      title: 'Estimate gas from a .repl with probes',
+      title: 'Read the gas measured by a .repl file',
       description:
-        'Parse gas probes emitted by a .repl file (Gas: / env-gas) and return per-probe measurements. Does NOT inject probes.',
+        'Run a .repl file and return every gas reading it takes — a top-level (env-gas), or a printed "LABEL: Gas: N" — labelled with the call it measured and compared against gasLimit. The file needs (env-gasmodel "table") and (env-gaslimit N). Does not add readings to the file.',
       inputSchema: GasEstimateInputShape,
       annotations: {
-        readOnlyHint: true,
+        readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false
       }
     },
-    async (args) => {
-      const startedAt = Date.now();
-      try {
-        const result = await gasEstimate(args);
-        const payload = result.content[0] as GasEstimateResult;
-        auditLog.log({
-          tool: 'pact_gas_estimate',
-          inputHash: hashArgs(args),
-          exitStatus: payload.exitCode ?? -1,
-          durationMs: Date.now() - startedAt
-        });
+    async (args) =>
+      wrap(auditLog, 'pact_gas_estimate', args, async () => {
+        const payload = (await gasEstimate(args))
+          .content[0] as GasEstimateResult;
         return {
-          content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+          payload,
+          exitStatus: payload.exitCode ?? -1,
           isError: payload.exitCode !== 0
         };
-      } catch (error) {
-        auditLog.log({
-          tool: 'pact_gas_estimate',
-          inputHash: hashArgs(args),
-          exitStatus: errorCode(error),
-          durationMs: Date.now() - startedAt
-        });
-        throw error;
-      }
-    }
+      })
   );
 
   mcp.registerTool(
@@ -383,7 +318,7 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
     {
       title: 'Diff the public API of two .pact files',
       description:
-        'Compare before/after .pact files and report added/removed/changed/unchanged symbols with a breakingChange flag.',
+        'Compare the declarations of two versions of a .pact file: functions, capabilities, defpacts, constants, schemas, tables, implemented interfaces. Reports what was added, removed, or changed in its signature (breaking), and separately what changed only in its body or documentation.',
       inputSchema: InterfaceDiffInputShape,
       annotations: {
         readOnlyHint: true,
@@ -392,31 +327,16 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
         openWorldHint: false
       }
     },
-    async (args) => {
-      const startedAt = Date.now();
-      try {
-        const result = await interfaceDiff(args);
-        const payload = result.content[0] as InterfaceDiffResult;
-        auditLog.log({
-          tool: 'pact_interface_diff',
-          inputHash: hashArgs(args),
-          exitStatus: payload.breakingChange ? 1 : 0,
-          durationMs: Date.now() - startedAt
-        });
+    async (args) =>
+      wrap(auditLog, 'pact_interface_diff', args, async () => {
+        const payload = (await interfaceDiff(args))
+          .content[0] as InterfaceDiffResult;
         return {
-          content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+          payload,
+          exitStatus: payload.breakingChange ? 1 : 0,
           isError: false
         };
-      } catch (error) {
-        auditLog.log({
-          tool: 'pact_interface_diff',
-          inputHash: hashArgs(args),
-          exitStatus: errorCode(error),
-          durationMs: Date.now() - startedAt
-        });
-        throw error;
-      }
-    }
+      })
   );
 
   mcp.registerTool(
@@ -433,39 +353,24 @@ export function buildMcpServer(config: ResolvedConfig): McpServer {
         openWorldHint: false
       }
     },
-    async (args) => {
-      const startedAt = Date.now();
-      try {
-        const result = await fmtCheck(args);
-        const payload = result.content[0] as FmtCheckResult;
-        auditLog.log({
-          tool: 'pact_fmt_check',
-          inputHash: hashArgs(args),
-          exitStatus: payload.summary.dirty > 0 ? 1 : 0,
-          durationMs: Date.now() - startedAt
-        });
+    async (args) =>
+      wrap(auditLog, 'pact_fmt_check', args, async () => {
+        const payload = (await fmtCheck(args)).content[0] as FmtCheckResult;
         return {
-          content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+          payload,
+          exitStatus: payload.summary.dirty > 0 ? 1 : 0,
           isError: false
         };
-      } catch (error) {
-        auditLog.log({
-          tool: 'pact_fmt_check',
-          inputHash: hashArgs(args),
-          exitStatus: errorCode(error),
-          durationMs: Date.now() - startedAt
-        });
-        throw error;
-      }
-    }
+      })
   );
 
   mcp.registerResource(
     'traps-catalog',
     TRAPS_RESOURCE_URI,
     {
-      title: 'Pact 5 critical traps catalog',
-      description: 'JSON catalog of the 5 critical Pact 5 language traps.',
+      title: 'Pact 5 traps catalog',
+      description:
+        'JSON catalog of the Pact 5 language traps pact_module_scan looks for.',
       mimeType: 'application/json'
     },
     async () => readTrapsResource()
@@ -494,18 +399,82 @@ export function getToolSchemaObjects(): Record<
 
 // ---------------------------------------------------------------------------
 
-function hashArgs(args: unknown): string {
+type AuditLogger = ReturnType<typeof createAuditLogger>;
+
+type ToolReply = {
+  content: Array<{ type: 'text'; text: string }>;
+  isError?: boolean;
+};
+
+/**
+ * Run a tool and shape its reply. One place owns three promises the server
+ * makes about every tool:
+ *  - the audit log records a SHA-256 of the arguments, never the arguments;
+ *  - the whole result passes through the prompt-injection sanitizer — file
+ *    contents and interpreter output are whatever the workspace holds — and
+ *    says `sanitized: true` if that changed anything;
+ *  - a refusal comes back as `{ error: { code, message, retryable } }`.
+ */
+async function wrap<T>(
+  auditLog: AuditLogger,
+  tool: string,
+  args: unknown,
+  fn: () => Promise<{ payload: T; exitStatus: string | number; isError: boolean }>
+): Promise<ToolReply> {
+  const startedAt = Date.now();
+  const inputHash = hashInput(args);
   try {
-    return (
-      'args:' +
-      Buffer.from(JSON.stringify(args ?? null)).toString('base64').slice(0, 32)
-    );
-  } catch {
-    return 'args:unhashable';
+    const { payload, exitStatus, isError } = await fn();
+    auditLog.log({
+      tool,
+      inputHash,
+      exitStatus,
+      durationMs: Date.now() - startedAt
+    });
+    const clean = sanitizeDeep(payload);
+    const body = clean.modified
+      ? { ...(clean.value as object), sanitized: true }
+      : clean.value;
+    return {
+      content: [{ type: 'text' as const, text: JSON.stringify(body) }],
+      isError
+    };
+  } catch (error) {
+    auditLog.log({
+      tool,
+      inputHash,
+      exitStatus: error instanceof McpToolError ? error.code : 1,
+      durationMs: Date.now() - startedAt
+    });
+    return errorReply(error);
   }
 }
 
-function errorCode(error: unknown): string | number {
-  if (error instanceof McpToolError) return error.code;
-  return 1;
+/**
+ * Shape any failure as `{ error: { code, message, retryable } }`.
+ *
+ * Every error goes through here, not only the ones a tool raised on
+ * purpose: an unexpected exception handed to the SDK would reach the client
+ * as raw text, unsanitized and without a code.
+ */
+function errorReply(error: unknown): ToolReply {
+  const known = error instanceof McpToolError;
+  const raw = error instanceof Error ? error.message : String(error);
+  const clean = sanitizeToolOutput(raw);
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify({
+          error: {
+            code: known ? error.code : 'INTERNAL_ERROR',
+            message: clean.text,
+            retryable: known ? error.retryable : false
+          },
+          ...(clean.modified ? { sanitized: true } : {})
+        })
+      }
+    ],
+    isError: true
+  };
 }

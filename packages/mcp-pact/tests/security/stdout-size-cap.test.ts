@@ -1,6 +1,6 @@
 /**
- * @fileoverview Stdout size cap — 500KB of output must be truncated to ≤200KB
- *                with an explicit marker.
+ * @fileoverview Output size caps — however much pact prints, what reaches
+ *                the caller is bounded, and says when it was cut.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -21,7 +21,7 @@ const fixtures = path.resolve(import.meta.dirname, '../fixtures');
 describe('stdout size cap', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  test('500KB stdout truncates to ≤200KB with marker', async () => {
+  test('500KB stdout is never returned whole: reduced by default', async () => {
     const big = 'x'.repeat(500 * 1024);
     mockSpawn.mockResolvedValueOnce({
       stdout: 'Load successful\n' + big,
@@ -34,16 +34,51 @@ describe('stdout size cap', () => {
     });
     const res = await replRun({ file: 'simple.repl' });
     const payload = res.content[0]!;
+    expect(payload.outputTrimmed).toBe(true);
+    expect(payload.output.length).toBeLessThanOrEqual(8 * 1024 + 8);
+  });
+
+  test('500KB stdout with verbose truncates to ≤200KB with marker', async () => {
+    const big = 'x'.repeat(500 * 1024);
+    mockSpawn.mockResolvedValueOnce({
+      stdout: 'Load successful\n' + big,
+      stderr: '',
+      exitCode: 0
+    });
+    const replRun = createReplRunTool({
+      workspaceRoot: fixtures,
+      pactBin: 'pact'
+    });
+    const res = await replRun({ file: 'simple.repl', verbose: true });
+    const payload = res.content[0]!;
     expect(payload.truncated).toBe(true);
     expect(payload.output).toContain('[truncated at 200KB]');
     expect(payload.output.length).toBeLessThanOrEqual(200 * 1024 + 64);
   });
 
-  test('stderr is truncated independently', async () => {
+  test('500KB of printed lines is cut to the last 8KB and flagged', async () => {
+    const line = (i: number) => `a.repl:${i}:0-${i}:9:Print: "${'p'.repeat(1000)}"`;
     mockSpawn.mockResolvedValueOnce({
-      stdout: 'Load successful',
-      stderr: 'y'.repeat(500 * 1024),
+      stdout:
+        Array.from({ length: 500 }, (_, i) => line(i)).join('\n') +
+        '\nLoad successful\n',
+      stderr: '',
       exitCode: 0
+    });
+    const replRun = createReplRunTool({
+      workspaceRoot: fixtures,
+      pactBin: 'pact'
+    });
+    const payload = (await replRun({ file: 'simple.repl' })).content[0]!;
+    expect(payload.truncated).toBe(true);
+    expect(payload.output.length).toBeLessThanOrEqual(8 * 1024 + 8);
+  });
+
+  test('a huge interpreter error is cut', async () => {
+    mockSpawn.mockResolvedValueOnce({
+      stdout: '',
+      stderr: 'y'.repeat(500 * 1024) + '\nLoad failed\n',
+      exitCode: 1
     });
     const replRun = createReplRunTool({
       workspaceRoot: fixtures,
@@ -51,9 +86,8 @@ describe('stdout size cap', () => {
     });
     const res = await replRun({ file: 'simple.repl' });
     const payload = res.content[0]!;
-    expect(payload.truncated).toBe(true);
-    expect(payload.stderr).toContain('[truncated at 200KB]');
-    expect(payload.stderr.length).toBeLessThanOrEqual(200 * 1024 + 64);
+    expect(payload.error).toContain('[truncated]');
+    expect(payload.error!.length).toBeLessThanOrEqual(8 * 1024 + 64);
   });
 
   test('output under the cap is untouched', async () => {

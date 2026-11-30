@@ -1,1 +1,3 @@
-; batch-2.repl
+;; Two passing expectations.
+(expect "batch2-a" 2 2)
+(expect "batch2-b" true true)

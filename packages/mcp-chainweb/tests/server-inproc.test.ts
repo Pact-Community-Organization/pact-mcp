@@ -64,6 +64,14 @@ describe('server in-process wrap()', () => {
     ]);
   });
 
+  test('the server tells the client how its tools fit together', () => {
+    const instructions = mcpClient.getInstructions() ?? '';
+    expect(instructions).toContain("'devnet' profile");
+    expect(instructions).toContain('chainweb_send');
+    expect(instructions).toContain('never holds a key');
+    expect(instructions).not.toContain('READ-ONLY');
+  });
+
   test('info call succeeds end-to-end', async () => {
     const res = await mcpClient.callTool({
       name: 'chainweb_info',
@@ -236,7 +244,6 @@ describe('server in-process wrap()', () => {
     });
     expect(res.isError).toBeFalsy();
     const payload = parsePayload(res);
-    expect(payload['deployed']).toBe(false);
     expect(payload['unsignedTx']).toBeDefined();
     mock.patch('local', undefined);
   });
@@ -260,7 +267,6 @@ describe('server in-process wrap()', () => {
     });
     expect(res.isError).toBeFalsy();
     const payload = parsePayload(res);
-    expect(payload['submitted']).toBe(false);
     expect(payload['unsignedTx']).toBeDefined();
     mock.patch('local', undefined);
   });
@@ -337,6 +343,17 @@ describe('server in-process wrap()', () => {
           targetChainId: '1',
           signerKey: pubKey
         }
+      },
+      // Asking chainweb_local for a transaction to sign is the first step
+      // of a write, so it is blocked with them.
+      {
+        name: 'chainweb_local',
+        arguments: {
+          chainId: '0',
+          code: '(+ 1 2)',
+          preflight: true,
+          returnUnsignedTx: true
+        }
       }
     ];
     for (const call of blocked) {
@@ -347,6 +364,23 @@ describe('server in-process wrap()', () => {
       );
     }
     expect(mock.requests.length).toBe(before);
+
+    // A refusal carries its code as data, not only as prose.
+    expect(JSON.parse(payloadText)).toEqual({
+      error: {
+        code: 'PROFILE_WRITE_BLOCKED',
+        message: expect.stringContaining("profile 'mainnet'"),
+        retryable: false
+      }
+    });
+
+    // Plain simulation stays available: it is a read.
+    const sim = await readonlyClient.callTool({
+      name: 'chainweb_local',
+      arguments: { chainId: '0', code: '(+ 1 2)', preflight: true }
+    });
+    expect(sim.isError).toBeFalsy();
+    expect(parsePayload(sim)['unsignedTx']).toBeUndefined();
 
     await readonlyClient.close();
     await server.close();

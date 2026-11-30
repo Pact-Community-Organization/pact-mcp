@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createAuditLogger } from '../src/audit-log.js';
+import { createAuditLogger, hashInput } from '../src/audit-log.js';
 
 // Mock filesystem and home directory
 vi.mock('node:fs');
@@ -177,6 +177,31 @@ describe('audit-log', () => {
         expect.stringContaining('sha256:day2'),
         expect.any(Object)
       );
+    });
+  });
+
+  describe('hashInput', () => {
+    it('is a SHA-256 digest, not a slice of the input', () => {
+      const secretish = { code: '(coin.transfer "alice" "bob" 1.0)', chainId: '2' };
+      const digest = hashInput(secretish);
+
+      expect(digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(digest).not.toContain('coin');
+      // The old form was base64 of the first 24 input bytes: reversible.
+      const leaked = Buffer.from(JSON.stringify(secretish)).toString('base64').slice(0, 32);
+      expect(digest).not.toContain(leaked);
+    });
+
+    it('is stable for equal input and differs for different input', () => {
+      expect(hashInput({ a: 1 })).toBe(hashInput({ a: 1 }));
+      expect(hashInput({ a: 1 })).not.toBe(hashInput({ a: 2 }));
+    });
+
+    it('hashes a missing argument object and survives an unserializable one', () => {
+      expect(hashInput(undefined)).toBe(hashInput(null));
+      const loop: Record<string, unknown> = {};
+      loop['self'] = loop;
+      expect(hashInput(loop)).toBe('sha256:unserializable');
     });
   });
 });

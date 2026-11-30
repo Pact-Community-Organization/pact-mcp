@@ -341,7 +341,6 @@ describe('MCP chainweb server — integration', () => {
     const parsed = JSON.parse(
       (result.content as Array<{ text: string }>)[0]!.text
     );
-    expect(parsed.deployed).toBe(false);
     expect(parsed.preflight.ok).toBe(true);
     expect(parsed.unsignedTx).toBeDefined();
     mock.patch('local', undefined);
@@ -368,8 +367,8 @@ describe('MCP chainweb server — integration', () => {
     const parsed = JSON.parse(
       (result.content as Array<{ text: string }>)[0]!.text
     );
-    expect(parsed.submitted).toBe(false);
     expect(parsed.preflight.ok).toBe(true);
+    expect(parsed.unsignedTx).toBeDefined();
     mock.patch('localCont', undefined);
   });
 

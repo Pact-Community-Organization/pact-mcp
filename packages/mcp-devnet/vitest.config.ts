@@ -4,11 +4,14 @@
  */
 
 import { defineConfig } from 'vitest/config';
+import { testHome } from '../../vitest.test-home';
 
 export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // Keep test runs out of the real audit log (see vitest.test-home.ts).
+    env: { HOME: testHome },
     // [Developer] Run each test file in its own fork, sequentially.
     // The default `threads` pool + parallel file execution caused rare
     // stderr-capture flakes under load (tests/docker/spawn.test.ts) due to

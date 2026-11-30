@@ -3,8 +3,9 @@
 ## Threat model
 
 The server is a privileged bridge between an LLM agent and a Kadena
-Chainweb HTTP node. The agent cannot be trusted; the node is devnet
-(disposable but on the local machine).
+Chainweb HTTP node. Neither the agent nor the data a chain returns can be
+trusted. A devnet node is disposable; a public network is not, which is why
+the public profiles are read-only.
 
 ### Controls
 
@@ -12,36 +13,56 @@ Chainweb HTTP node. The agent cannot be trusted; the node is devnet
    `PACT_COMMUNITY_CHAINWEB_PROFILE` must both be one of
    `devnet` / `testnet06` / `mainnet`, and must match each other.
    Invalid or mismatched values exit 13 at startup.
-2. **Origin allowlist.** `PACT_COMMUNITY_CHAINWEB_BASE_URL` must resolve to
-   an origin in the hard-coded list for the selected profile.
-   - `devnet`: `http://localhost:8081`, `:8082`, `:8083`
+2. **Origin allowlist.** `PACT_COMMUNITY_CHAINWEB_BASE_URL` must name an
+   origin allowed for the selected profile.
+   - `devnet`: a plain-HTTP origin on this machine, on any port —
+     `http://localhost`, `http://127.0.0.1` or `http://[::1]`. A devnet
+     listens wherever its compose file puts it. The origin is named by the
+     operator in the server's configuration; no tool takes a URL, so a model
+     cannot steer it, and only the one configured origin is added.
    - `testnet06`: `https://api.testnet.chainweb-community.org`
    - `mainnet`: `https://api.chainweb-community.org`
-   Checked at startup and re-checked on every `fetch()` call (defence in
-   depth — DNS rebind resistance).
+   Checked at startup and re-checked on every `fetch()` call. Redirects are
+   never followed. Because a local port can forward anywhere, the `devnet`
+   profile also refuses a public network id (`mainnet…`, `testnet…`): a
+   transaction carries its network id and a node accepts only its own, so a
+   devnet-profile server cannot produce one a public network would take.
 3. **Network ID strict match.** `chainweb_info` refuses to return data
-   if the node's `networkId` differs from the expected value (default
-   `development`). Error message is sanitized.
+   if the node's network id differs from the configured one.
 4. **Preflight guard on send.** `chainweb_send` runs a full
-   `/local?preflight=true` first. If preflight does not return
-   `status: 'success'`, `/send` is never invoked.
-5. **Never accepts private keys.** `chainweb_send` requires a pre-signed
-   `{cmd, hash, sigs}` transaction. The server has no signing
-   capability.
-6. **Public-profile write blocking.** `chainweb_send`,
-   `chainweb_deploy_module`, and `chainweb_continue_pact` throw
-   `PROFILE_WRITE_BLOCKED` on `testnet06` and `mainnet`.
-7. **Boundary unwrapping.** Pact `{int:N}` / `{decimal:"N.M"}` / `{time}`
-   types are recursively unwrapped. Failure shapes are recursively
-   sanitized via the mcp-shared allowlisted sanitizer.
-8. **Env allowlist.** Only the documented variables reach the process.
-   `process.env` is cleaned on startup via `validateEnv`.
-9. **Workspace root refusal.** Refuses to start with
-   `PACT_COMMUNITY_WORKSPACE_ROOT=/`.
-10. **Audit log.** Every tool call records `{tool, inputHash, exitStatus,
-   durationMs}` — no raw arguments.
-11. **Tool-schema drift.** The server verifies `tools.lock.json` at
+   `/local?preflight=true` with signature verification first. If it does
+   not return `status: 'success'`, `/send` is never invoked. A transaction
+   built for another network or chain is refused before any request.
+5. **Never holds a key.** The build tools return an unsigned
+   `{cmd, hash}`; `chainweb_send` takes a transaction signed elsewhere.
+   No tool accepts a private key, and the build tools accept no signature.
+6. **Public-profile write blocking.** On `testnet06` and `mainnet` the
+   server neither builds nor submits: `chainweb_send`,
+   `chainweb_deploy_module`, `chainweb_continue_pact`, and `chainweb_local`
+   with `returnUnsignedTx`, answer `PROFILE_WRITE_BLOCKED` without
+   contacting the node.
+7. **Output sanitizing.** Every string in every result — a successful read
+   as much as an error — passes through the mcp-shared prompt-injection
+   sanitizer before it is returned: chain data is written by whoever put it
+   there. A result that was changed by it carries `sanitized: true`. The
+   one field left untouched is `unsignedTx`: its hash commits to its `cmd`,
+   so removing anything from it would show the caller a different
+   transaction than the one they are asked to sign.
+8. **Environment.** The server reads only its documented variables and
+   starts no child process, so nothing in its environment is forwarded
+   anywhere. Other variables are ignored, and are not written to the audit
+   log.
+9. **Audit log.** Every tool call records `{tool, inputHash, exitStatus,
+   durationMs}`, where `inputHash` is a SHA-256 of the arguments — never
+   the arguments or any part of them.
+10. **Tool-schema drift.** The server verifies `tools.lock.json` at
     startup and refuses to start if a tool schema has changed.
+11. **Request time limit.** Every request to the node is abandoned after
+    30 s, so an unresponsive node cannot hold a tool call open.
+
+This server reads and writes no files. `PACT_COMMUNITY_WORKSPACE_ROOT` is
+accepted so that it can share a configuration block with
+`@pact-community/mcp-pact`, and is not used.
 
 ### Test-only escape hatch
 
@@ -55,8 +76,8 @@ the variable is silently discarded.
 
 - Public profile writes. `testnet06` and `mainnet` are intentionally read-only.
 - Key management. Use the Ledger signer or `@kadena/client` to sign.
-- Multi-step cross-chain flows. Use `chainweb_send` + `chainweb_poll`
-  composed by the caller.
+- Orchestrating a multi-step flow. The caller composes the steps; each
+  result carries what the next step needs (`continuation`).
 
 ## Reporting
 

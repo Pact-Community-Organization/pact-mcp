@@ -30,7 +30,7 @@ describe('network-allowlist', () => {
 
       expect(mockFetch).toHaveBeenCalledWith(
         'http://localhost:8081/api/test',
-        undefined
+        { signal: expect.any(AbortSignal), redirect: 'error' }
       );
     });
 
@@ -70,7 +70,7 @@ describe('network-allowlist', () => {
 
       await allowlistedFetch(url);
 
-      expect(mockFetch).toHaveBeenCalledWith(url, undefined);
+      expect(mockFetch).toHaveBeenCalledWith(url, { signal: expect.any(AbortSignal), redirect: 'error' });
     });
 
     it('should handle Request objects as input', async () => {
@@ -79,7 +79,7 @@ describe('network-allowlist', () => {
 
       await allowlistedFetch(request);
 
-      expect(mockFetch).toHaveBeenCalledWith(request, undefined);
+      expect(mockFetch).toHaveBeenCalledWith(request, { signal: expect.any(AbortSignal), redirect: 'error' });
     });
 
     it('should pass through init options', async () => {
@@ -90,8 +90,61 @@ describe('network-allowlist', () => {
 
       expect(mockFetch).toHaveBeenCalledWith(
         'http://localhost:8081/api/test',
-        init
+        { ...init, signal: expect.any(AbortSignal), redirect: 'error' }
       );
+    });
+
+    // The allowlist is checked against the URL that was asked for. Following
+    // a redirect would deliver the request, body included, somewhere else.
+    it('never follows a redirect', async () => {
+      const allowlistedFetch = createAllowlistedFetch(allowedOrigins);
+
+      await allowlistedFetch('http://localhost:8081/api/test', {
+        method: 'POST',
+        body: 'signed transaction',
+        redirect: 'follow'
+      });
+
+      expect(mockFetch.mock.calls[0]![1].redirect).toBe('error');
+    });
+
+    it('keeps a signal the caller supplied', async () => {
+      const allowlistedFetch = createAllowlistedFetch(allowedOrigins);
+      const signal = AbortSignal.timeout(5_000);
+
+      await allowlistedFetch('http://localhost:8081/api/test', { signal });
+
+      expect(mockFetch.mock.calls[0]![1].signal).toBe(signal);
+    });
+
+    it('reports a request that got no answer as NETWORK_TIMEOUT', async () => {
+      mockFetch.mockImplementation(
+        (_input: unknown, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+          })
+      );
+      const allowlistedFetch = createAllowlistedFetch(allowedOrigins, { timeoutMs: 20 });
+
+      await expect(
+        allowlistedFetch('http://localhost:8081/api/test')
+      ).rejects.toMatchObject({ code: 'NETWORK_TIMEOUT', retryable: true });
+    });
+
+    it('names the transport cause, which fetch hides behind "fetch failed"', async () => {
+      mockFetch.mockRejectedValue(
+        Object.assign(new TypeError('fetch failed'), {
+          cause: { code: 'ECONNREFUSED' }
+        })
+      );
+      const allowlistedFetch = createAllowlistedFetch(allowedOrigins);
+
+      await expect(
+        allowlistedFetch('http://localhost:8081/api/test')
+      ).rejects.toMatchObject({
+        code: 'NETWORK_REQUEST_FAILED',
+        message: expect.stringContaining('ECONNREFUSED')
+      });
     });
 
     it('should throw NETWORK_INVALID_INPUT for invalid input types', async () => {

@@ -86,16 +86,13 @@ export function validateEnv(options: EnvValidationOptions): ValidatedEnv {
           durationMs: 0
         });
       } else {
+        // Permissive mode keeps the variable and records it in `unknown`.
+        // It is NOT written to the audit log: a normal shell carries dozens
+        // of unrelated variables, and one line per variable per start buried
+        // the tool calls the log exists for, while recording the name of
+        // everything in the operator's environment.
         result.unknown.push(key);
-        result.env[key] = value; // Include in permissive mode
-        
-        // Log unknown var to audit
-        auditLogger.log({
-          tool: 'env-validation',
-          inputHash: `unknown:${key}`,
-          exitStatus: 'ENV_VAR_UNKNOWN',
-          durationMs: 0
-        });
+        result.env[key] = value;
       }
     }
   }

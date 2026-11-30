@@ -5,22 +5,21 @@
  *              fail-fast semantics. Local-only. No network I/O. No shell.
  */
 
-import fs from 'node:fs';
 import { z } from 'zod';
+import { McpToolError } from '@pact-community/mcp-shared';
 import {
-  resolveInsideWorkspace,
-  spawnWithOutput,
-  sanitizeToolOutput,
-  McpToolError
-} from '@pact-community/mcp-shared';
-
-// Per-file stdout cap (matches repl_run).
-const STDOUT_SIZE_CAP = 200 * 1024;
-const STDOUT_TRUNCATION_MARKER = '\n…[truncated at 200KB]';
+  resolveReplTarget,
+  runRepl,
+  replPassed,
+  selectOutput,
+  type ReplRunnerConfig,
+  type ReplTarget
+} from '../repl/run.js';
+import type { ExpectationCounts, ReplFailure } from '../repl/trace.js';
+import { capText, MAX_REPL_TIMEOUT_MS } from './repl-run.js';
 
 // Wall-clock budget across all files combined. Spec: 5 minutes.
 const DEFAULT_TOTAL_BUDGET_MS = 5 * 60 * 1000;
-
 // Max number of files per call.
 const MAX_FILES = 50;
 
@@ -35,7 +34,22 @@ export const ReplRunManyInputShape = {
   failFast: z
     .boolean()
     .default(false)
-    .describe('Abort on first non-zero exit and return partial results.')
+    .describe('Stop at the first file that fails and return partial results.'),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(1_000)
+    .max(MAX_REPL_TIMEOUT_MS)
+    .optional()
+    .describe(
+      'Per-file limit in ms (default 60000). The whole batch stops after 5 minutes; a batch that needs longer than your client allows a tool call should be split.'
+    ),
+  verbose: z
+    .boolean()
+    .optional()
+    .describe(
+      'true: include each file\'s output. Default: counts, failures and errors only.'
+    )
 };
 
 export const ReplRunManyInputSchema = z.object(ReplRunManyInputShape);
@@ -44,33 +58,40 @@ export interface ReplRunManyFileResult {
   file: string;
   exitCode: number | null;
   ok: boolean;
-  stdout: string;
-  stderr: string;
   durationMs: number;
+  expectations: ExpectationCounts | null;
+  failures: ReplFailure[];
+  /** Interpreter error, or the reason the file could not be run. */
+  error?: string;
+  /** Present only with `verbose`. */
+  output?: string;
   truncated: boolean;
 }
 
 export interface ReplRunManyResult {
   results: ReplRunManyFileResult[];
   summary: {
+    /** Files requested. */
     total: number;
+    /** Files that passed. */
     passed: number;
+    /** Files that ran and did not pass. */
     failed: number;
+    /** Files never started (fail-fast or budget). */
+    notRun: number;
+    /** Expectations across every file that ran. */
+    expectations: ExpectationCounts;
     totalDurationMs: number;
   };
   aborted?: boolean;
   timedOut?: boolean;
 }
 
-export interface ReplRunManyToolConfig {
-  workspaceRoot: string;
-  pactBin: string;
+export interface ReplRunManyToolConfig extends ReplRunnerConfig {
   /** Per-file spawn timeout (default 60_000). */
   perFileTimeoutMs?: number;
   /** Total wall-clock budget across all files (default 300_000). */
   totalBudgetMs?: number;
-  /** Filtered env for child processes. */
-  childEnv?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -81,7 +102,7 @@ export interface ReplRunManyToolConfig {
  *  - Deduplicate nothing — caller controls ordering
  *  - Run files sequentially (no parallelism — Pact can share on-disk state)
  *  - Each file gets a per-file timeout; the batch gets a total wall budget
- *  - failFast=true stops on first non-zero exit; otherwise we run all
+ *  - failFast=true stops on first failing file; otherwise we run all
  */
 export function createReplRunManyTool(config: ReplRunManyToolConfig) {
   return async function replRunMany(
@@ -97,122 +118,89 @@ export function createReplRunManyTool(config: ReplRunManyToolConfig) {
       );
     }
 
-    // Validate ALL paths upfront; no side effects until every
-    // path is known-good.
-    const resolved: { file: string; path: string }[] = [];
-    for (const file of input.files) {
-      if (!file.endsWith('.repl')) {
-        throw new McpToolError(
-          'INVALID_FILE_TYPE',
-          `File must have .repl extension: ${file}`,
-          false
-        );
-      }
-      const p = resolveInsideWorkspace(config.workspaceRoot, file);
-      if (!fs.existsSync(p)) {
-        throw new McpToolError(
-          'FILE_NOT_FOUND',
-          `REPL file not found: ${file}`,
-          false
-        );
-      }
-      resolved.push({ file, path: p });
-    }
+    // Validate ALL paths upfront; no side effects until every path is
+    // known-good.
+    const targets: ReplTarget[] = input.files.map((file) =>
+      resolveReplTarget(config.workspaceRoot, file)
+    );
 
     const totalBudgetMs = config.totalBudgetMs ?? DEFAULT_TOTAL_BUDGET_MS;
-    const perFileTimeoutMs = config.perFileTimeoutMs ?? 60_000;
+    const perFileTimeoutMs =
+      input.timeoutMs ?? config.perFileTimeoutMs ?? 60_000;
 
     const results: ReplRunManyFileResult[] = [];
+    const totals: ExpectationCounts = { total: 0, passed: 0, failed: 0 };
     const batchStart = Date.now();
     let aborted = false;
     let timedOut = false;
 
-    for (const { file, path } of resolved) {
+    for (const target of targets) {
       const elapsed = Date.now() - batchStart;
       if (elapsed >= totalBudgetMs) {
         timedOut = true;
         break;
       }
-
-      const remaining = totalBudgetMs - elapsed;
-      const thisTimeout = Math.min(perFileTimeoutMs, remaining);
-
+      const thisTimeout = Math.min(perFileTimeoutMs, totalBudgetMs - elapsed);
       const fileStart = Date.now();
-      let exitCode: number | null = null;
-      let rawStdout = '';
-      let rawStderr = '';
 
+      let entry: ReplRunManyFileResult;
       try {
-        const spawnOpts: Parameters<typeof spawnWithOutput>[2] = {
-          cwd: config.workspaceRoot,
-          timeout: thisTimeout
-        };
-        if (config.childEnv) {
-          spawnOpts.env = config.childEnv;
+        const outcome = await runRepl(config, target, thisTimeout);
+        const counts = outcome.summary.expectations;
+        if (counts) {
+          totals.total += counts.total;
+          totals.passed += counts.passed;
+          totals.failed += counts.failed;
         }
-        const r = await spawnWithOutput(config.pactBin, [path], spawnOpts);
-        exitCode = r.exitCode;
-        rawStdout = r.stdout ?? '';
-        rawStderr = r.stderr ?? '';
+        const selected = selectOutput(outcome, true);
+        entry = {
+          file: target.file,
+          exitCode: outcome.exitCode,
+          ok: replPassed(outcome),
+          durationMs: outcome.durationMs,
+          expectations: counts,
+          failures: outcome.summary.failures,
+          ...(outcome.error ? { error: capText(outcome.error) } : {}),
+          ...(input.verbose ? { output: selected.output } : {}),
+          truncated: input.verbose ? selected.truncated : outcome.outputLimitHit
+        };
       } catch (error) {
-        // Record the failure but don't throw — batch should
-        // continue unless failFast.
-        rawStderr = `spawn-error: ${(error as Error).message ?? String(error)}`;
-        exitCode = null;
+        // Record the failure but don't throw — the batch continues unless
+        // failFast.
+        entry = {
+          file: target.file,
+          exitCode: null,
+          ok: false,
+          durationMs: Date.now() - fileStart,
+          expectations: null,
+          failures: [],
+          error: capText((error as Error).message ?? String(error)),
+          truncated: false
+        };
       }
+      results.push(entry);
 
-      const durationMs = Date.now() - fileStart;
-      const { text: stdout, truncated: st } = capSize(rawStdout);
-      const { text: stderr, truncated: se } = capSize(rawStderr);
-      const sanStdout = sanitizeToolOutput(stdout).text;
-      const sanStderr = sanitizeToolOutput(stderr).text;
-
-      const ok =
-        exitCode === 0 &&
-        sanStdout.includes('Load successful') &&
-        !sanStdout.includes('Load failed') &&
-        !sanStderr.includes('Load failed');
-
-      results.push({
-        file,
-        exitCode,
-        ok,
-        stdout: sanStdout,
-        stderr: sanStderr,
-        durationMs,
-        truncated: st || se
-      });
-
-      if (input.failFast && !ok) {
+      if (input.failFast && !entry.ok) {
         aborted = true;
         break;
       }
     }
 
-    const totalDurationMs = Date.now() - batchStart;
     const passed = results.filter((r) => r.ok).length;
-    const failed = results.length - passed;
-
     const payload: ReplRunManyResult = {
       results,
       summary: {
         total: input.files.length,
         passed,
-        failed,
-        totalDurationMs
+        failed: results.length - passed,
+        notRun: input.files.length - results.length,
+        expectations: totals,
+        totalDurationMs: Date.now() - batchStart
       }
     };
     if (aborted) payload.aborted = true;
     if (timedOut) payload.timedOut = true;
 
     return { content: [payload] };
-  };
-}
-
-function capSize(text: string): { text: string; truncated: boolean } {
-  if (text.length <= STDOUT_SIZE_CAP) return { text, truncated: false };
-  return {
-    text: text.slice(0, STDOUT_SIZE_CAP) + STDOUT_TRUNCATION_MARKER,
-    truncated: true
   };
 }

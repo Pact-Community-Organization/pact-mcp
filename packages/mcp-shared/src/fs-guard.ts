@@ -29,6 +29,20 @@ export function resolveInsideWorkspace(workspaceRoot: string, userPath: string):
     
     // Join user path with workspace root
     const joinedPath = path.join(canonicalRoot, userPath);
+
+    // A path that leaves the workspace by its own text (`../…`, an absolute
+    // path) is refused here, before the file system is consulted: what
+    // exists outside the workspace is not something a refusal should reveal.
+    if (
+      joinedPath !== canonicalRoot &&
+      !joinedPath.startsWith(canonicalRoot + path.sep)
+    ) {
+      throw new McpToolError(
+        'FILE_OUTSIDE_WORKSPACE',
+        `Path '${userPath}' resolves outside the workspace root`,
+        false
+      );
+    }
     
     // Resolve to canonical path (follows symlinks)
     const canonicalPath = fs.realpathSync(joinedPath);
@@ -37,7 +51,7 @@ export function resolveInsideWorkspace(workspaceRoot: string, userPath: string):
     if (!canonicalPath.startsWith(canonicalRoot + path.sep) && canonicalPath !== canonicalRoot) {
       throw new McpToolError(
         'FILE_OUTSIDE_WORKSPACE',
-        `Path '${userPath}' resolves outside workspace root '${workspaceRoot}'`,
+        `Path '${userPath}' resolves outside the workspace root`,
         false
       );
     }
@@ -59,17 +73,20 @@ export function resolveInsideWorkspace(workspaceRoot: string, userPath: string):
         if (!canonicalDir.startsWith(canonicalRoot + path.sep) && canonicalDir !== canonicalRoot) {
           throw new McpToolError(
             'FILE_OUTSIDE_WORKSPACE',
-            `Path '${userPath}' would resolve outside workspace root '${workspaceRoot}'`,
+            `Path '${userPath}' would resolve outside the workspace root`,
             false
           );
         }
         
         // Return the intended path (may not exist yet)
         return path.join(canonicalDir, path.basename(userPath));
-      } catch {
+      } catch (inner) {
+        // The refusal above must stay what it is.
+        if (inner instanceof McpToolError) throw inner;
         throw new McpToolError(
           'FILE_PATH_INVALID',
-          `Cannot validate path '${userPath}': ${error}`,
+          // The system's own message names the absolute path it tried.
+          `Cannot validate path '${userPath}': ${describeFsError(error)}`,
           false
         );
       }
@@ -77,10 +94,17 @@ export function resolveInsideWorkspace(workspaceRoot: string, userPath: string):
     
     throw new McpToolError(
       'FILE_RESOLUTION_ERROR',
-      `Path resolution failed for '${userPath}': ${error}`,
+      `Path resolution failed for '${userPath}': ${describeFsError(error)}`,
       false
     );
   }
+}
+
+/** An error's code (ENOENT, EACCES, …) without the path the system adds. */
+function describeFsError(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === 'string') return code;
+  return error instanceof Error ? error.name : 'unreadable';
 }
 
 /**

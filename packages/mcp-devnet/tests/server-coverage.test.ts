@@ -333,17 +333,19 @@ describe('[coverage] wrap()/hashArgs()/errorCode()', () => {
     expect(entries[0]!.tool).toMatch(/agent=<unknown>/);
   });
 
-  it('hashArgs() returns a stable base64 prefix', () => {
+  it('hashArgs() is a stable SHA-256 digest, never a slice of the input', () => {
     const a = hashArgs({ agent: 'Developer' });
     const b = hashArgs({ agent: 'Developer' });
     expect(a).toBe(b);
-    expect(a.startsWith('args:')).toBe(true);
+    expect(a).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(a).not.toContain('Developer');
+    expect(hashArgs({ agent: 'Tester' })).not.toBe(a);
   });
 
   it('hashArgs() falls back on unserialisable values', () => {
     const cyc: Record<string, unknown> = {};
     cyc['self'] = cyc;
-    expect(hashArgs(cyc)).toBe('args:unhashable');
+    expect(hashArgs(cyc)).toBe('sha256:unserializable');
   });
 
   it('errorCode() returns the McpToolError code', () => {

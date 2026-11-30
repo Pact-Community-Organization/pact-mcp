@@ -27,7 +27,7 @@ Every MCP server MUST implement:
 
 - [ ] **Root refusal**: Exit 13 if `process.getuid() === 0`
 - [ ] **Audit logging**: All tool invocations logged to `~/.pact-community/mcp-audit.log.YYYY-MM-DD`
-- [ ] **Input sanitization**: Strip prompt injection markers from tool outputs
+- [ ] **Output sanitization**: Strip prompt injection markers from every tool result, successful or not, and mark a result that was altered (`sanitized: true`)
 - [ ] **Environment allowlist**: Validate and restrict environment variables
 - [ ] **Tool schema verification**: Detect drift via `tools.lock.json` SHA-256 hashes
 - [ ] **Network allowlist**: Restrict HTTP requests to approved origins only
@@ -38,7 +38,12 @@ Every MCP server MUST implement:
 
 - `@pact-community/mcp-chainweb` defaults to `devnet`.
 - Opt-in public profiles `testnet06` and `mainnet` are read-only.
-- Mutating tools (`chainweb_send`, `chainweb_deploy_module`, `chainweb_continue_pact`) must fail with `PROFILE_WRITE_BLOCKED` on public profiles.
+- Everything that builds or submits a transaction — `chainweb_send`,
+  `chainweb_deploy_module`, `chainweb_continue_pact`, and `chainweb_local`
+  with `returnUnsignedTx` — must fail with `PROFILE_WRITE_BLOCKED` on public
+  profiles, without contacting the node.
+- The `devnet` profile reaches only this machine: a plain-HTTP origin on
+  `localhost`, `127.0.0.1` or `[::1]`, on the port the operator configures.
 
 ### 📊 Audit Format
 
@@ -46,7 +51,7 @@ Each audit entry contains:
 - ISO timestamp
 - Server name
 - Tool name
-- SHA-256 hash of input JSON (NOT raw input)
+- SHA-256 hash of input JSON (NOT raw input, nor any slice or encoding of it)
 - Exit status
 - Duration (ms)
 

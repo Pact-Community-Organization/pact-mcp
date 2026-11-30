@@ -1,0 +1,3 @@
+;; Loads a file from a sub-directory; a failure in this file, a reading in that one.
+(load "nested/inner.repl")
+(expect "outer fails" 1 2)

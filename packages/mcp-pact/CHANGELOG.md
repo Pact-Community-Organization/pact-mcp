@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0]
+
+Full notes, with what was measured and where: the repository
+[CHANGELOG](https://github.com/Pact-Community-Organization/pact-mcp/blob/main/CHANGELOG.md).
+
+### Changed
+- **BREAKING** result shapes of `pact_repl_run`, `pact_repl_run_many`,
+  `pact_gas_estimate` and `pact_interface_diff`; see the README.
+- **BREAKING** `pact_module_scan`: `NON_BINARY_PLUS` is now
+  `NON_BINARY_OPERATOR`; `ENFORCE_DB_READ` is `medium`.
+
+### Fixed
+- `pact_repl_run` reports how many expectations ran and each failure with
+  its file and line (it reported neither on Pact 5).
+- `pact_gas_estimate` finds the readings a file takes (it found none).
+- `pact_module_scan` ignores comments and strings, and asks pact itself
+  about native shadowing.
+- `pact_interface_diff` compares declarations, not bodies.
+
+### Added
+- `pact_module_scan`: `GOVERNANCE_ALWAYS_TRUE`, `DEPRECATED_GUARD`.
+- `timeoutMs` and `verbose` on the tools that run a `.repl` file.
+
+
 ## [0.2.2] - 2026-07-03
 
 ### Changed

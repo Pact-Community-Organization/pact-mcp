@@ -121,7 +121,7 @@ describe('MCP pact server — integration', () => {
     expect(contents[0]!.mimeType).toBe('application/json');
     const parsed = JSON.parse(contents[0]!.text as string);
     expect(Array.isArray(parsed.traps)).toBe(true);
-    expect(parsed.traps.length).toBe(5);
+    expect(parsed.traps.length).toBe(8);
   });
 
   test('tools/call pact_repl_run on simple.repl succeeds', async () => {
@@ -173,7 +173,7 @@ describe('MCP pact server — integration', () => {
     const content = (result.content as Array<{ type: string; text: string }>)[0]!;
     const payload = JSON.parse(content.text);
     expect(payload.hasCritical).toBe(true);
-    expect(payload.traps.some((t: { kind: string }) => t.kind === 'NON_BINARY_PLUS')).toBe(true);
+    expect(payload.traps.some((t: { kind: string }) => t.kind === 'NON_BINARY_OPERATOR')).toBe(true);
   });
 
   test('tools/call pact_repl_run on ../ escape is rejected', async () => {
@@ -234,7 +234,7 @@ describe('MCP pact server — integration', () => {
     const content = (result.content as Array<{ type: string; text: string }>)[0]!;
     const payload = JSON.parse(content.text);
     expect(payload.measurements).toEqual([]);
-    expect(payload.warning).toMatch(/no gas probes/i);
+    expect(payload.warning).toMatch(/no gas readings/i);
   });
 
   test('tools/call pact_interface_diff reports breaking change', async () => {

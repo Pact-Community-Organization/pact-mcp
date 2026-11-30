@@ -14,6 +14,7 @@ import {
   runLocalPreflight,
   extractErrorMessage
 } from '../client/preflight.js';
+import { readCommandTarget } from '../client/tx.js';
 
 export const SendInputShape = {
   chainId: z
@@ -29,7 +30,7 @@ export const SendInputShape = {
       )
     })
     .describe(
-      'Pre-signed chainweb transaction. Produce via @kadena/client createTransaction+sign.'
+      'Signed transaction: the cmd and hash exactly as returned in unsignedTx (or built with @kadena/client), plus one { sig } per signer in signer order.'
     )
 };
 export const SendInputSchema = z.object(SendInputShape);
@@ -59,6 +60,25 @@ export function createSendTool(config: SendToolConfig) {
     const netId = config.client.networkId;
     const chainId = input.chainId;
     const base = `/chainweb/0.0/${netId}/chain/${chainId}/pact/api/v1`;
+
+    // A command names its own network and chain. One built for another
+    // target cannot succeed, and the node's reply to it (a signature or
+    // chain-id error from the wrong chain) does not say why.
+    const target = readCommandTarget(input.signedTx.cmd);
+    if (target.networkId !== null && target.networkId !== netId) {
+      throw new McpToolError(
+        'TX_NETWORK_MISMATCH',
+        `The transaction was built for network '${target.networkId}', but this server is connected to '${netId}'.`,
+        false
+      );
+    }
+    if (target.chainId !== null && target.chainId !== chainId) {
+      throw new McpToolError(
+        'TX_CHAIN_MISMATCH',
+        `The transaction was built for chain ${target.chainId}, but chainId is ${chainId}. Send it to chain ${target.chainId}.`,
+        false
+      );
+    }
 
     // Preflight FIRST. Signed tx → signatureVerification=true.
     const pre = await runLocalPreflight(config.client, chainId, input.signedTx, {
