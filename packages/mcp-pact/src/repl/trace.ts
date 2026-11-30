@@ -83,6 +83,11 @@ export interface ReplFailure {
   message: string;
 }
 
+/** Most failures listed for one file; `expectations.failed` has the count. */
+export const MAX_LISTED_FAILURES = 100;
+/** Longest failure message kept. */
+export const MAX_FAILURE_MESSAGE = 2_000;
+
 export interface TraceSummary {
   /** Null when the output held no trace lines at all (nothing to count). */
   expectations: ExpectationCounts | null;
@@ -99,9 +104,20 @@ export function summarizeTrace(entries: TraceEntry[]): TraceSummary {
   const prints: string[] = [];
   let passed = 0;
   let traced = 0;
+  let failed = 0;
   for (const e of entries) {
     if (e.kind === 'FAILURE') {
-      failures.push({ file: e.file, line: e.line, message: e.text });
+      failed++;
+      if (failures.length < MAX_LISTED_FAILURES) {
+        failures.push({
+          file: e.file,
+          line: e.line,
+          message:
+            e.text.length > MAX_FAILURE_MESSAGE
+              ? e.text.slice(0, MAX_FAILURE_MESSAGE) + '…'
+              : e.text
+        });
+      }
     } else if (e.kind === 'Print') {
       prints.push(e.text);
     } else {
@@ -111,12 +127,11 @@ export function summarizeTrace(entries: TraceEntry[]): TraceSummary {
   }
   // A failed expectation is reported twice under --trace: as a Trace value
   // and as a FAILURE line. Only the FAILURE lines are counted — they are
-  // what pact prints without --trace too, and they come with a failed exit —
-  // so `failed` always equals the length of `failures`.
-  const failed = failures.length;
+  // what pact prints without --trace too, and they come with a failed exit.
+  // `failures` lists the first of them; `failed` counts them all.
   return {
     expectations:
-      traced === 0 && failures.length === 0
+      traced === 0 && failed === 0
         ? null
         : { total: passed + failed, passed, failed },
     failures,

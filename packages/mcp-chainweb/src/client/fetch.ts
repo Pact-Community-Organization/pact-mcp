@@ -11,6 +11,9 @@
 
 import { createAllowlistedFetch, McpToolError } from '@pact-community/mcp-shared';
 
+/** Largest response body read from a node (16 MiB). */
+export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
 export interface ChainwebClientConfig {
   /** e.g. `http://localhost:8081` — already validated against the allowlist. */
   baseUrl: string;
@@ -77,8 +80,9 @@ export function createChainwebClient(
   async function readJson<T>(resp: Response, url: string): Promise<T> {
     let text: string;
     try {
-      text = await resp.text();
+      text = await readBounded(resp);
     } catch (error) {
+      if (error instanceof McpToolError) throw error;
       // The time limit covers the body too; a node that sends headers and
       // then stalls ends here.
       const name = (error as { name?: string } | null)?.name;
@@ -106,6 +110,37 @@ export function createChainwebClient(
         false
       );
     }
+  }
+
+  /**
+   * The response body, read up to a fixed size. A node — or whatever answers
+   * in its place — decides how much it sends; the server decides how much it
+   * keeps.
+   */
+  async function readBounded(resp: Response): Promise<string> {
+    const tooLarge = (): McpToolError =>
+      new McpToolError(
+        'CHAINWEB_RESPONSE_TOO_LARGE',
+        `The node's response is larger than ${MAX_RESPONSE_BYTES} bytes and was not read.`,
+        false
+      );
+    const declared = Number(resp.headers.get('content-length') ?? '0');
+    if (declared > MAX_RESPONSE_BYTES) throw tooLarge();
+    if (!resp.body) return resp.text();
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks).toString('utf-8');
   }
 
   function joinUrl(pathAndQuery: string): string {

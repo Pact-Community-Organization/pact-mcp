@@ -122,4 +122,18 @@ describe('summarizeTrace', () => {
       expect(s.expectations!.failed).toBe(s.failures.length);
     }
   });
+
+  // A suite can fail thousands of times; the caller needs the count and the
+  // first of them, not all of them.
+  test('lists the first 100 failures, counts them all, and clips a long message', () => {
+    const lines = Array.from(
+      { length: 250 },
+      (_, i) => `a.repl:${i}:0-${i}:9:FAILURE: case ${i} ${'x'.repeat(i === 0 ? 5_000 : 3)}`
+    ).join('\n');
+    const s = summarizeTrace(parseTrace(lines + '\n'));
+    expect(s.expectations).toEqual({ total: 250, passed: 0, failed: 250 });
+    expect(s.failures).toHaveLength(100);
+    expect(s.failures[0]!.message.length).toBeLessThanOrEqual(2_001);
+    expect(s.failures[99]!.line).toBe(100);
+  });
 });

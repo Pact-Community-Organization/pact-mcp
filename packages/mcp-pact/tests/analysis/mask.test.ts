@@ -41,4 +41,26 @@ describe('maskNonCode', () => {
     expect(out.endsWith('" (g))')).toBe(true);
     expect(out.length).toBe(src.length);
   });
+
+  // Pact's string gap: backslash, whitespace, backslash. The closing
+  // backslash ends the gap; it does not escape what follows.
+  test('a string gap does not swallow the quote that ends the string', () => {
+    const src = '(f "a \\\n   \\" (g))';
+    const out = maskNonCode(src);
+    expect(out.endsWith('" (g))')).toBe(true);
+    expect(out.length).toBe(src.length);
+    expect([...out].filter((c) => c === '\n').length).toBe(1);
+  });
+
+  test('a string continues after a gap', () => {
+    const src = '(f "a \\\n   \\(+ 1 2 3) b" (g))';
+    const out = maskNonCode(src);
+    expect(out).not.toContain('+');
+    expect(out.endsWith('" (g))')).toBe(true);
+  });
+
+  test('a gap may hold spaces, tabs and several newlines', () => {
+    const src = '(f "a \\ \t\n\n  \\b" (g))';
+    expect(maskNonCode(src).endsWith('" (g))')).toBe(true);
+  });
 });

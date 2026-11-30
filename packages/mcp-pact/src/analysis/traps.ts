@@ -12,6 +12,8 @@
 
 import { maskNonCode } from './mask.js';
 import {
+  IDENT,
+  IDENT_END,
   createLineIndex,
   findUnreadableCharacter,
   firstIn,
@@ -41,7 +43,9 @@ export interface DetectedTrap {
 }
 
 export interface TrapAnalysis {
+  /** The first `MAX_REPORTED_TRAPS` findings, by line. */
   traps: DetectedTrap[];
+  /** How many findings there are in all. */
   count: number;
   hasCritical: boolean;
 }
@@ -160,8 +164,8 @@ const DML_OPS = ['insert', 'update', 'write', 'create-table'];
 /** Operators that accept at most two arguments (measured, Pact 5.4). */
 const BINARY_OPERATORS = ['+', '-', '*', '/', 'and', 'or'];
 
-/** A name ends here: not followed by another identifier character. */
-const END = '(?![\\w\\-])';
+/** A name ends here: no Pact identifier character follows. */
+const END = IDENT_END;
 
 export interface AnalyzeOptions {
   /**
@@ -178,6 +182,14 @@ export function analyzeTraps(
   source: string,
   options: AnalyzeOptions = {}
 ): TrapAnalysis {
+  return finishAnalysis(collectTraps(source, options));
+}
+
+/** Every finding in a file, unsorted and uncapped. */
+export function collectTraps(
+  source: string,
+  options: AnalyzeOptions = {}
+): DetectedTrap[] {
   const code = maskNonCode(source);
   const ctx: Ctx = {
     source,
@@ -195,7 +207,7 @@ export function analyzeTraps(
     ...detectGovernanceAlwaysTrue(ctx),
     ...detectDeprecatedGuard(ctx)
   ];
-  return finishAnalysis(traps);
+  return traps;
 }
 
 /** What every rule works from, computed once per file. */
@@ -209,13 +221,16 @@ interface Ctx {
   lineOf: (index: number) => number;
 }
 
+/** Most findings returned for one file; `count` still says how many there are. */
+export const MAX_REPORTED_TRAPS = 200;
+
 /** Sort findings and derive the summary fields. */
 export function finishAnalysis(traps: DetectedTrap[]): TrapAnalysis {
   traps.sort((a, b) =>
     a.line !== b.line ? a.line - b.line : a.kind.localeCompare(b.kind)
   );
   return {
-    traps,
+    traps: traps.slice(0, MAX_REPORTED_TRAPS),
     count: traps.length,
     hasCritical: traps.some((t) => t.severity === 'critical')
   };
@@ -324,7 +339,9 @@ function detectNonBinaryOperator(ctx: Ctx): DetectedTrap[] {
   const { source, code, close, lineOf } = ctx;
   const findings: DetectedTrap[] = [];
   const ops = BINARY_OPERATORS.map(escapeRe).join('|');
-  const regex = new RegExp(`\\(\\s*(${ops})(?=[\\s)])`, 'g');
+  // The operator is a token of its own when whitespace, a bracket or a quote
+  // follows: `(and(a)(b)(c))` is a call, `(+foo …)` and `(-1 …)` are not.
+  const regex = new RegExp(`\\(\\s*(${ops})(?=[\\s()\\[\\]{}"])`, 'g');
   let match: RegExpExecArray | null;
   while ((match = regex.exec(code)) !== null) {
     const formStart = match.index;
@@ -510,7 +527,7 @@ function detectGovernanceAlwaysTrue(ctx: Ctx): DetectedTrap[] {
 
   // Every (defcap NAME ...) once, by name.
   const caps = new Map<string, number[]>();
-  const capRe = /\(\s*defcap\s+([A-Za-z][\w-]*)/g;
+  const capRe = new RegExp(`\\(\\s*defcap\\s+(${IDENT})`, 'g');
   let c: RegExpExecArray | null;
   while ((c = capRe.exec(code)) !== null) {
     const list = caps.get(c[1]!);
@@ -520,7 +537,7 @@ function detectGovernanceAlwaysTrue(ctx: Ctx): DetectedTrap[] {
   if (caps.size === 0) return findings;
 
   const reported = new Set<number>();
-  const header = /\(\s*module\s+[^\s()]+\s+([A-Za-z][\w-]*)/g;
+  const header = new RegExp(`\\(\\s*module\\s+${IDENT}\\s+(${IDENT})`, 'g');
   let h: RegExpExecArray | null;
   while ((h = header.exec(code)) !== null) {
     const gov = h[1]!;
@@ -534,12 +551,14 @@ function detectGovernanceAlwaysTrue(ctx: Ctx): DetectedTrap[] {
     if (capEnd === -1) continue;
 
     // Top level of the defcap form: `defcap`, the name (with an optional
-    // `:type`), the parameter list, then annotations and the body.
+    // return type), the parameter list, then annotations and the body.
     const tokens = topLevelTokens(code, close, capStart + 1, capEnd, 16).map(
       ([a, b]) => code.slice(a, Math.min(b, a + 64))
     );
+    const params = tokens.findIndex((t, i) => i >= 2 && t.startsWith('('));
+    if (params === -1) continue;
     const body: string[] = [];
-    for (let i = 3; i < tokens.length; i++) {
+    for (let i = params + 1; i < tokens.length; i++) {
       const t = tokens[i]!;
       if (t === '@doc' || t === '@model') {
         i++;
@@ -606,12 +625,22 @@ function clip(raw: string): string {
   return raw.length > 200 ? raw.slice(0, 200) + '…' : raw;
 }
 
+/**
+ * The line an index is on, trimmed and clipped. Only a window around the
+ * index is searched for the line's ends: a snippet is at most 200
+ * characters, and a file can be one line of two megabytes.
+ */
 function snippetLine(source: string, index: number): string {
-  const lineStart = source.lastIndexOf('\n', index - 1) + 1;
-  let lineEnd = source.indexOf('\n', index);
-  if (lineEnd === -1) lineEnd = source.length;
+  const from = Math.max(0, index - SNIPPET_WINDOW);
+  const to = Math.min(source.length, index + SNIPPET_WINDOW);
+  const before = source.slice(from, index).lastIndexOf('\n');
+  const lineStart = before === -1 ? from : from + before + 1;
+  const after = source.slice(index, to).indexOf('\n');
+  const lineEnd = after === -1 ? to : index + after;
   return clip(source.slice(lineStart, lineEnd).trim());
 }
+
+const SNIPPET_WINDOW = 200;
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

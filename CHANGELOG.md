@@ -71,6 +71,15 @@ chainweb-node 3.2.1 devnet. What follows is what that found.
   what a file prints.
 - `pact_module_scan` missed `(defcap GOV:bool () true)` and
   `(enforce (= x (pact-id)) …)`.
+- `pact_module_scan` and `pact_interface_diff` read a continued string
+  (backslash, whitespace, backslash) differently from Pact, so code after a
+  continued docstring was taken for text and not scanned. Forms are now also
+  split the way Pact splits them — a bracket or a quote ends a token, with or
+  without whitespace — so `(defcap GOV() true)`, `(and(a)(b)(c))` and a
+  governance name such as `_GOV` or `GOV!` are read correctly.
+- A scan returns at most 200 findings (`trapsTruncated`, with the full count
+  in `trapCount`); a run lists at most 100 failures, with the full count in
+  `expectations.failed`.
 - `pact_interface_diff` did not see a change of keyset governance
   (`(module m "ks1"` → `"ks2"`).
 - An error that was not raised on purpose reached the client as raw text.
@@ -120,6 +129,8 @@ chainweb-node 3.2.1 devnet. What follows is what that found.
   an error, and each request is bounded by the time left.
 - A node answering JSON `null`, or an impossible block time, threw an
   unshaped exception.
+- A response body is read up to 16 MiB (`CHAINWEB_RESPONSE_TOO_LARGE`); it
+  was buffered whole, whatever its size.
 
 ### Changed — `mcp-chainweb`
 - **BREAKING** `chainweb_deploy_module` and `chainweb_continue_pact` no
@@ -168,12 +179,20 @@ chainweb-node 3.2.1 devnet. What follows is what that found.
   as `SPAWN_TIMEOUT`.
 
 - `sanitizeToolOutput` left a marker without its partner in place: an
-  opening `<IMPORTANT>` that was never closed passed through.
+  opening `<IMPORTANT>` that was never closed passed through. It now removes
+  unpaired markers, repeats until nothing changes — removing one marker can
+  join the text around it into another (`<IMPOR<system>TANT>`) — and is
+  linear in the length of its input. A tag is a marker only when its name is
+  followed by whitespace, `/` or `>`, so `<system32>` and `<human-readable>`
+  are left alone, as is a lower-case `[system]`.
 - `createAllowlistedFetch` followed redirects, so an allowed origin could
   send a request, body included, to one that was not. Redirects are now an
   error.
 - A path that could not be resolved was reported with the system's own
-  message, which names the absolute path.
+  message, which names the absolute path, and a refusal named the workspace
+  root. A path that leaves the workspace by its own text is now refused
+  before the file system is consulted, so the answer does not depend on what
+  exists outside.
 
 ### Added — `mcp-shared`
 - `hashInput`, `sanitizeDeep`, and a default 30 s time limit in

@@ -27,9 +27,29 @@ export function maskNonCode(source: string): string {
     }
     if (inString) {
       if (ch === '\\' && i + 1 < source.length) {
-        // An escape, or a backslash-newline continuing the string.
         out[i] = ' ';
-        out[i + 1] = source[i + 1] === '\n' ? '\n' : ' ';
+        if (isGapSpace(source[i + 1]!)) {
+          // A string gap: backslash, whitespace, backslash. Pact skips the
+          // whitespace and carries on with the string after the closing
+          // backslash — which is therefore NOT the start of an escape. Read
+          // as one, it would swallow the quote that ends the string and hide
+          // the code after it.
+          let j = i + 1;
+          while (j < source.length && isGapSpace(source[j]!)) {
+            out[j] = source[j] === '\n' ? '\n' : ' ';
+            j++;
+          }
+          if (j < source.length && source[j] === '\\') {
+            out[j] = ' ';
+            i = j;
+          } else {
+            // Not a gap Pact accepts; the file does not load. Stay in step.
+            i = j - 1;
+          }
+          continue;
+        }
+        // An escape: the next character is part of the string.
+        out[i + 1] = ' ';
         i++;
         continue;
       }
@@ -50,4 +70,9 @@ export function maskNonCode(source: string): string {
     out[i] = ch;
   }
   return out.join('');
+}
+
+/** Whitespace as Pact's string-gap rule sees it. */
+function isGapSpace(ch: string): boolean {
+  return ch === ' ' || ch === '\n' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v';
 }

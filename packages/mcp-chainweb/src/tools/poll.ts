@@ -126,7 +126,16 @@ export function createPollTool(config: PollToolConfig) {
     let answered = false;
     let lastFailure: McpToolError | null = null;
 
-    while (Date.now() < deadline && seen.size < input.requestKeys.length) {
+    // Sleep between attempts, but never past the deadline: the budget is for
+    // the whole call.
+    const pause = async (): Promise<void> => {
+      const left = deadline - Date.now();
+      if (left > 0) await sleep(Math.min(intervalMs, left));
+    };
+
+    // At least one attempt, however small the budget: "pending" must mean
+    // the node was asked.
+    for (let attempt = 0; attempt === 0 || Date.now() < deadline; attempt++) {
       const pending = input.requestKeys.filter((k) => !seen.has(k));
       if (pending.length === 0) break;
 
@@ -147,7 +156,7 @@ export function createPollTool(config: PollToolConfig) {
           // A 5xx, a timeout, a refused connection: try again while the
           // budget lasts.
           lastFailure = err;
-          await sleep(intervalMs);
+          await pause();
           continue;
         }
         throw err;
@@ -163,7 +172,7 @@ export function createPollTool(config: PollToolConfig) {
       }
 
       if (seen.size >= input.requestKeys.length) break;
-      await sleep(intervalMs);
+      await pause();
     }
 
     if (!answered && lastFailure) throw lastFailure;

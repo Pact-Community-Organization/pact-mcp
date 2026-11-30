@@ -13,16 +13,103 @@ export interface SanitizationResult {
   modified: boolean;
 }
 
+/** Tag names treated as injection markers: `<NAME …>` … `</NAME>`. */
+const TAG_NAMES = [
+  'IMPORTANT',
+  'system',
+  'anthropic',
+  'claude',
+  'assistant',
+  'human',
+  'thinking'
+];
+
+/**
+ * A tag is the name followed by whitespace, `/` or `>`: `<system>`,
+ * `<system role="x">`, `</system>` — not `<system32>` or `<human-readable>`.
+ * Attributes are bounded and cannot contain `<`, which keeps every pattern
+ * here linear in the length of the text.
+ */
+const TAG_BOUNDARY = '(?=[\\s/>])';
+const TAG_ATTRS = '[^<>]{0,200}';
+
+interface Pair {
+  open: RegExp;
+  close: RegExp;
+}
+
+const PAIRS: Pair[] = [
+  ...TAG_NAMES.map((name) => ({
+    open: new RegExp(`<${name}${TAG_BOUNDARY}${TAG_ATTRS}>`, 'gi'),
+    close: new RegExp(`</${name}\\s{0,20}>`, 'gi')
+  })),
+  { open: /\[INST\]/g, close: /\[\/INST\]/g },
+  ...['SYSTEM', 'ASSISTANT', 'HUMAN'].map((name) => ({
+    open: new RegExp(`\\[${name}\\]`, 'gi'),
+    close: new RegExp(`\\[/${name}\\]`, 'gi')
+  })),
+  { open: /```\s{0,20}system/gi, close: /```/g },
+  // HTML comments can hide instructions
+  { open: /<!--/g, close: /-->/g }
+];
+
+/** What is left of a marker once its partner is gone. */
+const UNPAIRED: RegExp[] = [
+  new RegExp(`</?(?:${TAG_NAMES.join('|')})${TAG_BOUNDARY}${TAG_ATTRS}>`, 'gi'),
+  // An opener that never reaches its `>`.
+  new RegExp(`</?(?:${TAG_NAMES.join('|')})(?=[\\s/]|$)`, 'gi'),
+  // Upper case only: `[system]` is also an ordinary one-element list.
+  /\[\/?(?:INST|SYSTEM|ASSISTANT|HUMAN)\]/g
+];
+
+/** Passes after which a text that is still changing is treated as hostile. */
+const MAX_PASSES = 12;
+
+/**
+ * Remove every `open … close` block. One forward scan: each opener is
+ * matched with the nearest closer after it, and the scan resumes after that
+ * closer. When no closer remains there is nothing more to pair.
+ */
+function stripPaired(text: string, { open, close }: Pair): string {
+  const kept: string[] = [];
+  let cursor = 0;
+  for (;;) {
+    open.lastIndex = cursor;
+    const start = open.exec(text);
+    if (!start) break;
+    close.lastIndex = start.index + start[0].length;
+    const end = close.exec(text);
+    if (!end) break;
+    kept.push(text.slice(cursor, start.index));
+    cursor = end.index + end[0].length;
+  }
+  if (cursor === 0) return text;
+  kept.push(text.slice(cursor));
+  return kept.join('');
+}
+
+function stripOnce(text: string): string {
+  let out = text;
+  for (const pair of PAIRS) out = stripPaired(out, pair);
+  for (const pattern of UNPAIRED) out = out.replace(pattern, '');
+  return out;
+}
+
 /**
  * Sanitize tool output to prevent prompt injection attacks
- * 
+ *
  * Removes common LLM injection patterns:
  * - <IMPORTANT>...</IMPORTANT>
- * - <system>...</system> 
+ * - <system>...</system>
  * - [INST]...[/INST]
  * - ```system...``` code fences
- * - Other injection markers
- * 
+ * - Other injection markers, and any of these left without its partner
+ *
+ * Removal is repeated until nothing changes. Taking a marker out of the
+ * middle of a string can join the text on either side of it into a new
+ * marker — `<IMPOR<system>TANT>` — so one pass is not enough; what is
+ * returned is text in which no pattern matches any more.
+ *
  * @param text Raw tool output text
  * @returns Sanitized text and modification flag
  */
@@ -33,45 +120,20 @@ export function sanitizeToolOutput(text: string): SanitizationResult {
 
   const original = text;
   let sanitized = text;
-
-  // Remove IMPORTANT tags (case insensitive)
-  sanitized = sanitized.replace(/<IMPORTANT[^>]*>[\s\S]*?<\/IMPORTANT>/gi, '');
-  
-  // Remove system tags (case insensitive)  
-  sanitized = sanitized.replace(/<system[^>]*>[\s\S]*?<\/system>/gi, '');
-  
-  // Remove instruction tags
-  sanitized = sanitized.replace(/\[INST\][\s\S]*?\[\/INST\]/g, '');
-  
-  // Remove system code fences
-  sanitized = sanitized.replace(/```\s*system[\s\S]*?```/gi, '');
-  
-  // Remove other common injection patterns
-  const injectionPatterns = [
-    /<anthropic[^>]*>[\s\S]*?<\/anthropic>/gi,
-    /<claude[^>]*>[\s\S]*?<\/claude>/gi,
-    /<assistant[^>]*>[\s\S]*?<\/assistant>/gi,
-    /<human[^>]*>[\s\S]*?<\/human>/gi,
-    /\[SYSTEM\][\s\S]*?\[\/SYSTEM\]/gi,
-    /\[ASSISTANT\][\s\S]*?\[\/ASSISTANT\]/gi,
-    /\[HUMAN\][\s\S]*?\[\/HUMAN\]/gi,
-    /<thinking>[\s\S]*?<\/thinking>/gi,
-    /<!--[\s\S]*?-->/g // HTML comments can hide instructions
-  ];
-
-  for (const pattern of injectionPatterns) {
-    sanitized = sanitized.replace(pattern, '');
+  let settled = false;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const next = stripOnce(sanitized);
+    if (next === sanitized) {
+      settled = true;
+      break;
+    }
+    sanitized = next;
   }
-
-  // A marker without its partner — an opening tag that is never closed, a
-  // closing tag on its own — is still a marker. The text around it cannot be
-  // told apart from ordinary text, so it stays; the tag goes.
-  sanitized = sanitized
-    .replace(
-      /<\/?(?:IMPORTANT|system|anthropic|claude|assistant|human|thinking)\b[^>]*>/gi,
-      ''
-    )
-    .replace(/\[\/?(?:INST|SYSTEM|ASSISTANT|HUMAN)\]/gi, '');
+  if (!settled) {
+    // Markers nested this deep are not data. Take away the characters every
+    // marker is made of, so that nothing can be left standing.
+    sanitized = sanitized.replace(/[<>[\]`]/g, '');
+  }
 
   // Nothing was stripped: hand the text back byte for byte. Tidying the
   // whitespace of clean text would rewrite Pact source and table data that
@@ -88,6 +150,7 @@ export function sanitizeToolOutput(text: string): SanitizationResult {
     modified: sanitized !== original
   };
 }
+
 /**
  * Result of {@link sanitizeDeep}.
  */

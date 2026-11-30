@@ -6,7 +6,8 @@
  *              balanced-paren scanning. Not a full parser.
  */
 
-import { createLineIndex } from './positions.js';
+import { maskNonCode } from './mask.js';
+import { createLineIndex, matchBrackets, topLevelTokens } from './positions.js';
 
 export type SymbolKind =
   | 'module'
@@ -70,7 +71,10 @@ export function extractInterface(source: string): InterfaceExtraction {
 
   // Build a parallel "scrubbed" string: comments and string
   // literals replaced with spaces so paren depth tracking isn't fooled.
-  const scrubbed = scrub(source);
+  // The same mask the trap scanner uses (one reading of where strings and
+  // comments end), with the remaining quote characters blanked as well.
+  const scrubbed = maskNonCode(source).replace(/"/g, ' ');
+  const brackets = matchBrackets(scrubbed);
 
   const lineAt = createLineIndex(source);
   let depth = 0;
@@ -107,7 +111,7 @@ export function extractInterface(source: string): InterfaceExtraction {
         symbols.push({
           kind: head,
           name: name || '<anonymous>',
-          ...declarationOf(head, rawName, source, scrubbed, i, k),
+          ...declarationOf(head, rawName, source, scrubbed, brackets, i, k),
           line: lineNumber
         });
       } else if (
@@ -124,7 +128,7 @@ export function extractInterface(source: string): InterfaceExtraction {
           symbols.push({
             kind,
             name,
-            ...declarationOf(kind, rawName, source, scrubbed, i, k),
+            ...declarationOf(kind, rawName, source, scrubbed, brackets, i, k),
             line: lineNumber
           });
         }
@@ -147,20 +151,6 @@ export function extractInterface(source: string): InterfaceExtraction {
   }
 
   return { moduleName, symbols, parseWarnings: warnings };
-}
-
-/** Index just past the `)` that closes the form opened at `openIdx`. */
-function formEnd(scrubbed: string, openIdx: number): number {
-  let depth = 0;
-  for (let i = openIdx; i < scrubbed.length; i++) {
-    const c = scrubbed[i];
-    if (c === '(') depth++;
-    else if (c === ')') {
-      depth--;
-      if (depth === 0) return i + 1;
-    }
-  }
-  return scrubbed.length;
 }
 
 const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
@@ -188,10 +178,12 @@ function declarationOf(
   rawName: string,
   source: string,
   scrubbed: string,
+  brackets: Int32Array,
   openIdx: number,
   afterName: number
 ): { signature: string; form: string } {
-  const end = formEnd(scrubbed, openIdx);
+  const closeIdx = brackets[openIdx] ?? -1;
+  const end = closeIdx === -1 ? scrubbed.length : closeIdx + 1;
   const form = squash(source.slice(openIdx, end));
   let rest = '';
 
@@ -199,18 +191,25 @@ function declarationOf(
     let p = afterName;
     while (p < end && /\s/.test(scrubbed[p]!)) p++;
     if (scrubbed[p] === '(') {
-      const paramsEnd = formEnd(scrubbed, p);
+      const paramsClose = brackets[p] ?? -1;
+      const paramsEnd = paramsClose === -1 ? end : paramsClose + 1;
       rest = ' (' + squash(scrubbed.slice(p + 1, paramsEnd - 1)) + ')';
     }
   } else if (kind === 'defschema' || kind === 'deftable') {
-    // Everything after the name except annotations; strings are already blank.
-    rest = squash(
-      scrubbed
-        .slice(afterName, end - 1)
-        .replace(/@model\s*\[[^\]]*\]/g, ' ')
-        .replace(/@[A-Za-z]+/g, ' ')
-    );
-    rest = rest.length > 0 ? ' ' + rest : '';
+    // Every token after the name except annotations (strings are already
+    // blank). `@model` takes one argument, a bracketed list.
+    const tokens = topLevelTokens(scrubbed, brackets, afterName, end - 1, 4096);
+    const kept: string[] = [];
+    for (let t = 0; t < tokens.length; t++) {
+      const text = scrubbed.slice(tokens[t]![0], tokens[t]![1]);
+      if (text === '@model') {
+        t++;
+        continue;
+      }
+      if (text.startsWith('@')) continue;
+      kept.push(squash(text));
+    }
+    rest = kept.length > 0 ? ' ' + kept.join(' ').replace(/: /g, ':') : '';
   } else if (kind === 'module') {
     // Governance is a capability name or a keyset name in a string, so it
     // is read from the source: in the scrubbed text a string is blank.
@@ -220,47 +219,4 @@ function declarationOf(
     rest = gov ? ' ' + gov[1] : '';
   }
   return { signature: `(${kind} ${rawName}${rest})`, form };
-}
-
-/**
- * Replace comments and string literals with spaces of the same
- * length so offsets still line up with the original source. Paren characters
- * inside comments/strings are neutralized.
- */
-function scrub(source: string): string {
-  const out = source.split('');
-  let i = 0;
-  const n = source.length;
-  while (i < n) {
-    const ch = source[i];
-    if (ch === ';') {
-      // line comment → replace until newline
-      while (i < n && source[i] !== '\n') {
-        out[i] = ' ';
-        i++;
-      }
-    } else if (ch === '"') {
-      out[i] = ' ';
-      i++;
-      while (i < n) {
-        const c = source[i];
-        if (c === '\\' && i + 1 < n) {
-          out[i] = ' ';
-          out[i + 1] = source[i + 1] === '\n' ? '\n' : ' ';
-          i += 2;
-          continue;
-        }
-        if (c === '"') {
-          out[i] = ' ';
-          i++;
-          break;
-        }
-        out[i] = c === '\n' ? '\n' : ' ';
-        i++;
-      }
-    } else {
-      i++;
-    }
-  }
-  return out.join('');
 }

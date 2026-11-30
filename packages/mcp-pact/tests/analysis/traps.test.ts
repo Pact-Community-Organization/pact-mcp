@@ -140,4 +140,91 @@ describe('analyzeTraps', () => {
       within(3_000, '([{'.repeat(340_000) + ')]}'.repeat(100_000));
     });
   });
+
+  // Every source below is valid Pact (each was loaded with pact 5.4), and
+  // each once slipped past a rule.
+  describe('forms written the way Pact allows, not the way a scanner hopes', () => {
+    test('no space between a name and its parameter list', () => {
+      expect(kinds('(module m GOV (defcap GOV() true))')).toEqual([
+        'GOVERNANCE_ALWAYS_TRUE'
+      ]);
+      expect(kinds('(module m GOV (defcap GOV ()true))')).toEqual([
+        'GOVERNANCE_ALWAYS_TRUE'
+      ]);
+      expect(kinds('(module m GOV (defcap GOV:bool() true))')).toEqual([
+        'GOVERNANCE_ALWAYS_TRUE'
+      ]);
+    });
+
+    test('a governance name using the symbol characters Pact allows', () => {
+      expect(kinds('(module m _GOV (defcap _GOV () true))')).toEqual([
+        'GOVERNANCE_ALWAYS_TRUE'
+      ]);
+      expect(kinds('(module m GOV-2 (defcap GOV-2 () true))')).toEqual([
+        'GOVERNANCE_ALWAYS_TRUE'
+      ]);
+    });
+
+    // `GOV!` is the governance; `GOV` is a different, harmless capability.
+    test('a longer name is not mistaken for a shorter one that precedes it', () => {
+      const traps = analyzeTraps(
+        '(module m GOV!\n  (defcap GOV () (enforce false ""))\n  (defcap GOV! () true))'
+      ).traps;
+      expect(traps).toHaveLength(1);
+      expect(traps[0]).toMatchObject({ kind: 'GOVERNANCE_ALWAYS_TRUE', line: 3 });
+      expect(traps[0]!.message).toContain("'GOV!'");
+      // …and the other way round: the real governance is sound.
+      expect(
+        kinds('(module m GOV (defcap GOV () (enforce false "")) (defcap GOV! () true))')
+      ).toEqual([]);
+    });
+
+    test('an operator call with no whitespace around its arguments', () => {
+      expect(kinds('(and(a)(b)(c))')).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds('(+ a b(f c))')).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds('(+ "a""b""c")')).toEqual(['NON_BINARY_OPERATOR']);
+      expect(kinds('(*[1][2][3])')).toEqual(['NON_BINARY_OPERATOR']);
+    });
+
+    test('an identifier that merely starts with an operator is not that operator', () => {
+      expect(kinds('(+foo a b c)')).toEqual([]);
+      expect(kinds('(and-then a b c)')).toEqual([]);
+      expect(kinds('(or? a b c)')).toEqual([]);
+      expect(kinds('(try! (write t k v))')).toEqual([]);
+    });
+
+    // A string may be continued across lines with a backslash, whitespace
+    // and a second backslash. The second backslash is not an escape: the
+    // quote after it ends the string, and what follows is code.
+    test('code after a continued docstring is still code', () => {
+      const src =
+        '(module m GOV\n  @doc "x \\\n  \\"\n  (defcap GOV () true)\n  (defun f () 1))';
+      const traps = analyzeTraps(src).traps;
+      expect(traps.map((t) => [t.kind, t.line])).toEqual([
+        ['GOVERNANCE_ALWAYS_TRUE', 4]
+      ]);
+    });
+
+    test('a continued string whose text holds a trap is still text', () => {
+      const src = '(defun f () "see \\\n     \\(+ 1 2 3) for the wrong way" 1)';
+      expect(kinds(src)).toEqual([]);
+    });
+  });
+
+  describe('a file with very many findings', () => {
+    test('returns the first 200 and says how many there are', () => {
+      const analysis = analyzeTraps('(create-pact-guard "g")\n'.repeat(1_000));
+      expect(analysis.count).toBe(1_000);
+      expect(analysis.traps).toHaveLength(200);
+      expect(analysis.traps[199]!.line).toBe(200);
+    });
+
+    test('on one enormous line, quickly', () => {
+      const started = Date.now();
+      const analysis = analyzeTraps('(create-module-guard "")'.repeat(87_000));
+      expect(analysis.count).toBe(87_000);
+      expect(analysis.traps[0]!.snippet.length).toBeLessThanOrEqual(401);
+      expect(Date.now() - started).toBeLessThan(3_000);
+    });
+  });
 });

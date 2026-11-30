@@ -60,10 +60,15 @@ export type Range = readonly [number, number];
 /**
  * The first `limit` top-level tokens of `code[start, end)`, as ranges.
  *
- * A bracketed group or a string is one token and is stepped over through the
- * bracket table, so reading the tokens of a form does not walk into the
- * forms nested inside it. That is what keeps a rule linear on deeply nested
- * input: each form reads only its own top level.
+ * Tokens are split the way Pact splits them, which is not on whitespace
+ * alone: a bracket or a quote ends the token before it, and a bracketed
+ * group or a string is a token of its own. `GOV()` is two tokens and
+ * `b(f c)` is two arguments, exactly as the interpreter reads them.
+ *
+ * A group or a string is stepped over through the bracket table, so reading
+ * the tokens of a form does not walk into the forms nested inside it. That
+ * is what keeps a rule linear on deeply nested input: each form reads only
+ * its own top level.
  */
 export function topLevelTokens(
   code: string,
@@ -75,21 +80,24 @@ export function topLevelTokens(
   const tokens: Range[] = [];
   let i = start;
   while (i < end && tokens.length < limit) {
-    if (isSpace(code.charCodeAt(i))) {
+    const c = code.charCodeAt(i);
+    if (isSpace(c)) {
       i++;
       continue;
     }
     const tokenStart = i;
-    while (i < end && !isSpace(code.charCodeAt(i))) {
-      const c = code.charCodeAt(i);
-      if (c === 40 || c === 91 || c === 123) {
-        const j = close[i]!;
-        i = j === -1 || j >= end ? end : j + 1;
-      } else if (c === 34) {
-        const j = code.indexOf('"', i + 1);
-        i = j === -1 || j >= end ? end : j + 1;
-      } else {
-        i++;
+    if (c === 40 || c === 91 || c === 123) {
+      const j = close[i]!;
+      i = j === -1 || j >= end ? end : j + 1;
+    } else if (c === 34) {
+      const j = code.indexOf('"', i + 1);
+      i = j === -1 || j >= end ? end : j + 1;
+    } else {
+      // An atom runs to the next whitespace, bracket or quote. A stray
+      // closing bracket is taken alone so the scan always advances.
+      i++;
+      if (c !== 41 && c !== 93 && c !== 125) {
+        while (i < end && !isDelimiter(code.charCodeAt(i))) i++;
       }
     }
     tokens.push([tokenStart, i]);
@@ -97,9 +105,27 @@ export function topLevelTokens(
   return tokens;
 }
 
+/** Whitespace, as Pact's lexer defines it. */
 function isSpace(c: number): boolean {
-  return c === 32 || c === 10 || c === 13 || c === 9;
+  return c === 32 || (c >= 9 && c <= 13);
 }
+
+function isDelimiter(c: number): boolean {
+  return (
+    isSpace(c) ||
+    c === 40 || c === 41 || c === 91 || c === 93 || c === 123 || c === 125 ||
+    c === 34
+  );
+}
+
+/**
+ * Pact's identifier, as a pattern source (Lexer.x `@ident`): a letter or
+ * symbol character, then letters, digits and symbol characters.
+ */
+export const IDENT = '[A-Za-z%#+\\-_&$@<>=^?*!|/~][A-Za-z0-9%#+\\-_&$@<>=^?*!|/~]*';
+
+/** Lookahead: the name before it has ended (no identifier character follows). */
+export const IDENT_END = '(?![A-Za-z0-9%#+\\-_&$@<>=^?*!|/~])';
 
 /** Whether a sorted list of positions has one inside `[start, end)`. */
 export function firstIn(

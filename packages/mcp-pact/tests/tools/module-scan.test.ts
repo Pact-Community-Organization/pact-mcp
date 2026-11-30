@@ -214,4 +214,29 @@ describe('pact_module_scan', () => {
     await expect(scan({ file: '' })).rejects.toBeDefined();
     await expect(scan({})).rejects.toBeDefined();
   });
+
+  test('says so when there are more findings than it returns', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-scan-'));
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'many.pact'),
+        '(defun f () (create-pact-guard "g"))\n'.repeat(300)
+      );
+      const payload = (
+        await createModuleScanTool({ workspaceRoot: dir })({ file: 'many.pact' })
+      ).content[0]!;
+      expect(payload.trapCount).toBe(300);
+      expect(payload.traps).toHaveLength(200);
+      expect(payload.trapsTruncated).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a file with few findings carries no truncation flag', async () => {
+    const payload = await run('module-trap-plus.pact');
+    expect('trapsTruncated' in payload).toBe(false);
+  });
 });

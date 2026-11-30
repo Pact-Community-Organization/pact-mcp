@@ -259,4 +259,47 @@ describe('chainweb_poll', () => {
     expect('blockTime' in odd.content[0]!.results[0]!).toBe(false);
     mock.patch('poll', undefined);
   });
+
+  // "pending" must mean the node was asked.
+  test('even a budget of one millisecond asks the node once', async () => {
+    const before = mock.requests.length;
+    const tool = createPollTool({ client: makeClient(), sleep: async () => {} });
+    const { content } = await tool({
+      chainId: '0',
+      requestKeys: ['rk-quick'],
+      timeoutMs: 1
+    });
+    expect(
+      mock.requests.slice(before).filter((r) => /\/poll$/.test(r.url))
+    ).toHaveLength(1);
+    expect(content[0]!.results[0]!.status).toBe('success');
+  });
+
+  test('never sleeps past the deadline', async () => {
+    mock.patch('poll', {});
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    const sleeps: number[] = [];
+    try {
+      const tool = createPollTool({
+        client: makeClient(),
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          now += ms;
+        }
+      });
+      await tool({
+        chainId: '0',
+        requestKeys: ['rk-slow'],
+        timeoutMs: 12_000,
+        intervalMs: 5_000
+      });
+      expect(sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(12_000);
+      expect(sleeps[sleeps.length - 1]).toBeLessThanOrEqual(5_000);
+    } finally {
+      Date.now = realNow;
+      mock.patch('poll', undefined);
+    }
+  });
 });

@@ -17,7 +17,7 @@ import {
   McpToolError
 } from '@pact-community/mcp-shared';
 import {
-  analyzeTraps,
+  collectTraps,
   finishAnalysis,
   parseShadowingReport,
   type DetectedTrap
@@ -39,8 +39,12 @@ export interface ModuleScanResult {
   /** No critical trap found. */
   passed: boolean;
   hasCritical: boolean;
+  /** How many findings there are in all. */
   trapCount: number;
+  /** The findings, by line; at most 200. */
   traps: DetectedTrap[];
+  /** Set when there are more findings than `traps` holds. */
+  trapsTruncated?: boolean;
   /**
    * How native shadowing was checked: 'pact' = by the pact binary, every
    * native; 'heuristic' = a short list of common names only.
@@ -98,10 +102,10 @@ export function createModuleScanTool(config: ModuleScanToolConfig) {
     const source = fs.readFileSync(resolved, 'utf-8');
     const shadow = await checkShadowing(config, resolved, source);
 
-    const base = analyzeTraps(source, {
-      skipShadowHeuristic: shadow.exact !== null
-    });
-    const analysis = finishAnalysis([...base.traps, ...(shadow.exact ?? [])]);
+    const analysis = finishAnalysis([
+      ...collectTraps(source, { skipShadowHeuristic: shadow.exact !== null }),
+      ...(shadow.exact ?? [])
+    ]);
 
     return {
       content: [
@@ -111,6 +115,9 @@ export function createModuleScanTool(config: ModuleScanToolConfig) {
           hasCritical: analysis.hasCritical,
           trapCount: analysis.count,
           traps: analysis.traps,
+          ...(analysis.count > analysis.traps.length
+            ? { trapsTruncated: true }
+            : {}),
           shadowCheck: shadow.exact !== null ? 'pact' : 'heuristic',
           ...(shadow.parseError ? { parseError: shadow.parseError } : {}),
           ...(shadow.warning ? { warnings: [shadow.warning] } : {})

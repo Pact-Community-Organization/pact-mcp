@@ -55,6 +55,7 @@ Every path is relative to the workspace root. A refusal comes back as
   nothing.
 - Line numbers are 1-based. (Pact's own trace positions are 0-based; its
   interpreter error messages are 1-based.)
+- `failures` lists the first 100; `expectations.failed` is the full count.
 - The counts are read from the interpreter's output, and the file under
   test writes to that output too: a file can print a line shaped like a
   result and inflate them. It cannot hide a real failure — pact exits
@@ -163,6 +164,8 @@ A reading is a top-level `(env-gas)`:
   `"pact"` or `"heuristic"` accordingly.
 - `passed` is false when a critical trap is found, or when pact could not
   parse the file (`parseError`).
+- At most 200 findings are returned; `trapCount` is the full number and
+  `trapsTruncated` is set when there are more.
 - This is a pattern check, not a security review. A clean scan does not mean
   a module is safe.
 

@@ -255,4 +255,46 @@ describe('extractInterface (analysis)', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('a declaration hidden behind a continued docstring is seen', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-iface-'));
+    try {
+      const head = '(module m GOV\n  @doc "x \\\n  \\"\n  (defcap GOV () (enforce false ""))\n';
+      fs.writeFileSync(path.join(dir, 'a.pact'), head + '  (defun f:integer (a:integer) a))\n');
+      fs.writeFileSync(path.join(dir, 'b.pact'), head + '  (defun f:integer (a:decimal) 1))\n');
+      const p = (
+        await createInterfaceDiffTool({ workspaceRoot: dir })({
+          before: 'a.pact',
+          after: 'b.pact'
+        })
+      ).content[0]!;
+      expect(p.changed.map((c) => c.name)).toEqual(['f']);
+      expect(p.breakingChange).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a schema of many unclosed @model annotations does not stall the diff', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-iface-'));
+    try {
+      const hostile = `(module m GOV (defcap GOV () true) (defschema s ${'@model [ '.repeat(150_000)}))`;
+      fs.writeFileSync(path.join(dir, 'a.pact'), hostile);
+      fs.writeFileSync(path.join(dir, 'b.pact'), hostile + '\n');
+      const started = Date.now();
+      await createInterfaceDiffTool({ workspaceRoot: dir })({
+        before: 'a.pact',
+        after: 'b.pact'
+      });
+      expect(Date.now() - started).toBeLessThan(4_000);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
