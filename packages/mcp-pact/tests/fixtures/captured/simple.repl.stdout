@@ -1,0 +1,6 @@
+simple.repl:1:0-1:24:Trace: "Begin Tx 0 simple-test"
+simple.repl:2:0-2:38:Trace: "Expect: success simple math works"
+simple.repl:3:0-3:66:Trace: "Expect: success string concatenation"
+simple.repl:4:0-4:11:Trace: "Commit Tx 0 simple-test"
+simple.repl:5:0-5:69:Trace: "Expect failure: Success: division by zero is an error"
+Load successful

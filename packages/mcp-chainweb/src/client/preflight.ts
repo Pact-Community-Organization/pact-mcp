@@ -2,8 +2,7 @@
  * @fileoverview Shared /local helpers.
  *
  * Every tool that talks to `/local` funnels through this module, which owns
- * the path construction, the response parsing, and the error-shape
- * sanitization.
+ * the path construction and the response parsing.
  *
  * Two modes, and they are NOT interchangeable:
  *  - `preflight=false` evaluates the code only. This is what a READ wants
@@ -16,18 +15,33 @@
  *
  * The node answers the two modes with DIFFERENT shapes — see
  * {@link parseLocalResponse}.
+ *
+ * Nothing here strips prompt-injection markers: the server does that once,
+ * over the whole result of every tool, success and failure alike.
  */
 
-import { sanitizeToolOutput } from '@pact-community/mcp-shared';
 import type { ChainwebClient } from './fetch.js';
 import { unwrapPactValue, type PactValue } from './unwrap.js';
+import {
+  summarizeContinuation,
+  summarizeEvents,
+  type TxContinuation,
+  type TxEvent
+} from './tx.js';
 
 export interface PreflightResponse {
   status: 'success' | 'failure';
-  /** Unwrapped success data, or unwrapped+sanitized error shape. */
+  /** Unwrapped success data, or the unwrapped error shape. */
   result: PactValue;
   gasUsed: number;
-  logs: PactValue;
+  /** Events the code emitted (empty on failure). */
+  events: TxEvent[];
+  /** Defpact state after this step; null when no defpact is involved. */
+  continuation: TxContinuation | null;
+  /** Height of the block the simulation ran against, when the node says. */
+  blockHeight?: number;
+  /** Creation time of that block, in Unix seconds. */
+  blockTimeSec?: number;
   /** Node warnings; only a `preflight=true` response carries any. */
   warnings: string[];
 }
@@ -37,7 +51,9 @@ interface RawCommandResult {
     | { status?: 'success'; data?: unknown }
     | { status?: 'failure'; error?: unknown };
   gas?: number;
-  logs?: unknown;
+  events?: unknown;
+  continuation?: unknown;
+  metaData?: { blockHeight?: unknown; blockTime?: unknown } | null;
 }
 
 /**
@@ -56,39 +72,51 @@ export interface RawLocalResponse extends RawCommandResult {
  * Turn either `/local` response shape into a {@link PreflightResponse}.
  * Does NOT throw on Pact-level failures; the caller inspects `status`.
  */
-export function parseLocalResponse(raw: RawLocalResponse): PreflightResponse {
+export function parseLocalResponse(
+  body: RawLocalResponse | null | undefined
+): PreflightResponse {
+  // A node can answer with JSON that is not an object at all (`null`).
+  const raw: RawLocalResponse =
+    body && typeof body === 'object' && !Array.isArray(body) ? body : {};
   const cmd: RawCommandResult =
     raw.preflightResult && typeof raw.preflightResult === 'object'
       ? raw.preflightResult
       : raw;
   const warnings = Array.isArray(raw.preflightWarnings)
-    ? raw.preflightWarnings.map((w) => sanitizeToolOutput(String(w)).text)
+    ? raw.preflightWarnings.map((w) => String(w))
     : [];
   const gasUsed = typeof cmd.gas === 'number' ? cmd.gas : 0;
-  const logs = unwrapPactValue(cmd.logs ?? null);
+  const blockHeight = cmd.metaData?.blockHeight;
+  const blockTime = cmd.metaData?.blockTime; // microseconds
+  const shared = {
+    gasUsed,
+    events: summarizeEvents(cmd.events),
+    continuation: summarizeContinuation(cmd.continuation),
+    ...(typeof blockHeight === 'number' ? { blockHeight } : {}),
+    ...(typeof blockTime === 'number'
+      ? { blockTimeSec: Math.floor(blockTime / 1_000_000) }
+      : {}),
+    warnings
+  };
   const result = cmd.result;
   if (result && (result as { status?: string }).status === 'success') {
     return {
       status: 'success',
       result: unwrapPactValue((result as { data?: unknown }).data ?? null),
-      gasUsed,
-      logs,
-      warnings
+      ...shared
     };
   }
   const errRaw =
     (result as { error?: unknown } | undefined)?.error ?? result ?? null;
   return {
     status: 'failure',
-    result: sanitizeErrorShape(unwrapPactValue(errRaw)),
-    gasUsed,
-    logs,
-    warnings
+    result: unwrapPactValue(errRaw),
+    ...shared
   };
 }
 
 /**
- * Build the `/local` URL with the standard MVP query params.
+ * Build the `/local` URL with the standard query params.
  * `signatureVerification=false` is the correct default for unsigned
  * read-only probes; signed `/send` callers must pass `true` explicitly.
  */
@@ -107,10 +135,9 @@ export function buildLocalPath(
 }
 
 /**
- * POST a prepared transaction (signed or unsigned) to `/local`,
- * unwrap the Pact value tree, and surface failures through the standard
- * {@link sanitizeToolOutput} chain. Does NOT throw on Pact-level failures;
- * the caller inspects `response.status`.
+ * POST a prepared transaction (signed or unsigned) to `/local` and unwrap
+ * the Pact value tree. Does NOT throw on Pact-level failures; the caller
+ * inspects `response.status`.
  *
  * `preflight` defaults to `true` (the write-path mode); read-only callers
  * pass `preflight: false` explicitly.
@@ -144,30 +171,8 @@ function withoutEmptySigs(tx: unknown): unknown {
 }
 
 /**
- * Walk a Pact-value tree and run every string through the
- * injection-marker sanitizer. Chainweb node error strings can echo
- * user-submitted tx data — attacker-controllable.
- */
-export function sanitizeErrorShape(v: PactValue): PactValue {
-  if (typeof v === 'string') {
-    return sanitizeToolOutput(v).text;
-  }
-  if (Array.isArray(v)) {
-    return v.map(sanitizeErrorShape);
-  }
-  if (v && typeof v === 'object') {
-    const out: Record<string, PactValue> = {};
-    for (const [k, val] of Object.entries(v)) {
-      out[k] = sanitizeErrorShape(val);
-    }
-    return out;
-  }
-  return v;
-}
-
-/**
- * Extract a short, sanitized human string from a preflight
- * failure's `result` field for error messages.
+ * Extract a short human string from a failure's `result` field for error
+ * messages.
  */
 export function extractErrorMessage(result: PactValue): string {
   if (typeof result === 'string') return result;

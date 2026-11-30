@@ -114,4 +114,42 @@ describe('chainweb_spv_proof', () => {
     expect(content[0]!.message).toContain('Unexpected SPV response shape');
     mock.patch('spv', undefined);
   });
+
+  // Recorded from a chainweb-node 3.2.1 devnet, seconds after the source
+  // transaction was mined. It is the ordinary "not yet" answer; treating it
+  // as an error made a caller give up on a transfer that was simply waiting.
+  test('the real not-yet answer of a node is ready=false, not an error', async () => {
+    mock.patch('spvStatus', 400);
+    mock.patch('spvContentType', 'text/plain');
+    mock.patch(
+      'spv',
+      'SPV target not reachable: target chain not reachable. Chainweb instance is too young'
+    );
+    const tool = createSpvProofTool({ client: makeClient() });
+    const { content } = await tool({
+      sourceChainId: '0',
+      targetChainId: '1',
+      requestKey: 'req-key-abc'
+    });
+    expect(content[0]!.ready).toBe(false);
+    expect(content[0]!.proof).toBeUndefined();
+    expect(content[0]!.message).toContain('not available yet');
+    expect(content[0]!.message).toContain('too young');
+    mock.patch('spvStatus', undefined);
+    mock.patch('spvContentType', undefined);
+    mock.patch('spv', undefined);
+  });
+
+  test('an answer that is not a not-yet answer stays an error', async () => {
+    mock.patch('spvStatus', 400);
+    mock.patch('spvContentType', 'text/plain');
+    mock.patch('spv', 'Transaction hash not found: malformed request key');
+    const tool = createSpvProofTool({ client: makeClient() });
+    await expect(
+      tool({ sourceChainId: '0', targetChainId: '1', requestKey: 'req-key-abc' })
+    ).rejects.toMatchObject({ code: 'CHAINWEB_HTTP_ERROR' });
+    mock.patch('spvStatus', undefined);
+    mock.patch('spvContentType', undefined);
+    mock.patch('spv', undefined);
+  });
 });

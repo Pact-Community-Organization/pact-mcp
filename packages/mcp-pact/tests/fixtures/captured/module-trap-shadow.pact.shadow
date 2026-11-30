@@ -1,0 +1,2 @@
+11:11-11:14: Variable exp shadows native of the same name in the body of definition defun module-trap-shadow.bad-shadowing
+12:11-12:14: Variable abs shadows native of the same name in the body of definition defun module-trap-shadow.bad-shadowing

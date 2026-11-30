@@ -1,27 +1,33 @@
 /**
- * @fileoverview chainweb_deploy_module - build, preflight, and submit a Pact module deploy.
+ * @fileoverview chainweb_deploy_module - build and preflight a module deploy.
  *
- * Highest-risk tool in the v0.2 set. Guarded by construction:
+ * The tool builds the deploy transaction, simulates it on the node, and
+ * returns the unsigned command. It never submits: the caller signs
+ * `unsignedTx.hash` outside this server and sends `{ cmd, hash, sigs }` with
+ * `chainweb_send`.
  *
- *   1. The signer declaration is ALWAYS UNSCOPED — `.addSigner(publicKey)`
- *      with NO capability callback. Memory lesson: scoped signers can't
- *      satisfy `enforce-keyset` / `enforce-guard(keyset-ref-guard(...))`
- *      on-chain, which is exactly what module-deploy governance evaluates.
- *      See user-memory devnet-deploy-patterns.md.
+ * (Earlier versions also took `sigs` and submitted. That path could not
+ * work against a real node: a command embeds its creation time and a nonce,
+ * so the second call built a different command with a different hash than
+ * the one the caller had signed.)
+ *
+ * Guarded by construction:
+ *
+ *   1. The signer is UNSCOPED — `.addSigner(publicKey)` with no capability
+ *      list. A module's governance is checked with `enforce-keyset` /
+ *      `enforce-guard`, which a signature scoped to capabilities does not
+ *      satisfy. A deploy that needs several signers, or a separate gas
+ *      payer, is built with `chainweb_local` (`signers`, `preflight`,
+ *      `returnUnsignedTx`) instead.
  *
  *   2. `createTableCalls` are appended to the module code inside the SAME
- *      transaction. Memory lesson: a separate `(create-table ...)` tx fails
- *      with "Module admin is necessary for operation". We do not let
- *      callers accidentally split this.
+ *      transaction. A separate `(create-table ...)` transaction fails with
+ *      "Module admin is necessary for operation".
  *
- *   3. Module code size ≤512KB. Typical Pact modules are <50KB; the 10×
- *      buffer catches accidental blob submission.
+ *   3. Module code size ≤512KB. Typical Pact modules are <50KB; the cap
+ *      catches accidental blob submission.
  *
- *   4. This server NEVER accepts private keys. The caller supplies the
- *      signer's public key, and — if they want the server to submit —
- *      a `sigs` array of the upstream-computed signatures. Without `sigs`
- *      the tool runs preflight only and returns the unsigned envelope for
- *      the caller to sign and re-submit via `chainweb_send`.
+ *   4. This server NEVER accepts private keys or signatures here.
  */
 
 import { z } from 'zod';
@@ -30,14 +36,17 @@ import { McpToolError } from '@pact-community/mcp-shared';
 import type { ChainwebClient } from '../client/fetch.js';
 import {
   runLocalPreflight,
-  extractErrorMessage,
-  type PreflightResponse
+  extractErrorMessage
 } from '../client/preflight.js';
+import {
+  TxMetaShape,
+  clockAheadWarning,
+  metaOverrides,
+  type TxEvent
+} from '../client/tx.js';
 
 const CHAIN_ID_REGEX = /^(1?[0-9])$/;
 const PUBKEY_REGEX = /^[0-9a-fA-F]{64}$/;
-const NS_REGEX = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/;
-const KEYSET_REF_REGEX = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/;
 
 /** 512KB hard cap on the combined module code + create-table calls. */
 export const MAX_MODULE_CODE_BYTES = 512 * 1024;
@@ -48,18 +57,11 @@ export const DeployModuleInputShape = {
   chainId: z.string().regex(CHAIN_ID_REGEX).describe('Chain id 0..19.'),
   module: z
     .object({
-      code: z.string().min(1).describe('Pact module source code.'),
-      ns: z
+      code: z
         .string()
-        .regex(NS_REGEX)
-        .optional()
-        .describe('Optional namespace name (passed via envData as `ns`).'),
-      keysetRef: z
-        .string()
-        .regex(KEYSET_REF_REGEX)
-        .optional()
+        .min(1)
         .describe(
-          'Optional keyset reference name for documentation; caller must still put the keyset in envData.'
+          'Pact source to deploy, including any (namespace ...) and (define-keyset ...) forms it needs.'
         )
     })
     .describe('Pact module to deploy.'),
@@ -67,13 +69,13 @@ export const DeployModuleInputShape = {
     .record(z.string(), z.unknown())
     .optional()
     .describe(
-      'Optional env-data. Typically `{ ns: "...", ns-keyset: { keys, pred } }`.'
+      'Optional transaction data read by the code, e.g. { "ns": "free", "admin-keyset": { "keys": [...], "pred": "keys-all" } }.'
     ),
   signerKey: z
     .string()
     .regex(PUBKEY_REGEX)
     .describe(
-      "Signer's public key (hex, 64 chars). UNSCOPED signer is enforced — no capability list."
+      "Signer's public key (hex, 64 chars). Signs without a capability list, which module governance requires."
     ),
   gasLimit: z
     .number()
@@ -94,13 +96,10 @@ export const DeployModuleInputShape = {
     .min(1)
     .max(256)
     .optional()
-    .describe('Sender account for gas accounting (default: sender00).'),
-  sigs: z
-    .array(z.object({ sig: z.string().min(1) }))
-    .optional()
     .describe(
-      'Optional signatures for the built command. When provided, the server submits to /send and returns a requestKey. When omitted, the server runs preflight only and returns the unsigned envelope for external signing.'
-    )
+      'Account that pays for gas (default: sender00, which exists on a devnet only). It must exist on the chain and be controlled by signerKey.'
+    ),
+  ...TxMetaShape
 };
 export const DeployModuleInputSchema = z.object(DeployModuleInputShape);
 
@@ -110,38 +109,31 @@ export interface DeployModuleResult {
     ok: boolean;
     gasUsed: number;
     error?: string;
+    warnings?: string[];
+    events?: TxEvent[];
   };
-  deployed: boolean;
-  /** Present iff `deployed: true`. */
-  requestKey?: string;
-  /** Present iff `deployed: false` and preflight ok — returned for external signing. */
+  /**
+   * Present iff the preflight passed: sign `hash`, then submit
+   * `{ cmd, hash, sigs: [{ sig }] }` with `chainweb_send`.
+   */
   unsignedTx?: { cmd: string; hash: string };
 }
 
 export interface DeployModuleToolConfig {
   client: ChainwebClient;
   defaultSender?: string;
-  gasPrice?: number;
-}
-
-interface RawSendResponse {
-  requestKeys?: string[];
 }
 
 export function createDeployModuleTool(config: DeployModuleToolConfig) {
   const defaultSender = config.defaultSender ?? 'sender00';
-  const gasPrice = config.gasPrice ?? 1e-7;
   return async function deployModule(
     args: unknown
   ): Promise<{ content: DeployModuleResult[] }> {
     const input = DeployModuleInputSchema.parse(args);
 
     // Compose final code: module + create-table calls (same tx).
-    const pieces: string[] = [input.module.code];
-    if (input.createTableCalls && input.createTableCalls.length > 0) {
-      for (const c of input.createTableCalls) pieces.push(c);
-    }
-    const code = pieces.join('\n');
+    const code = [input.module.code, ...(input.createTableCalls ?? [])].join('\n');
+
     if (Buffer.byteLength(code, 'utf-8') > MAX_MODULE_CODE_BYTES) {
       throw new McpToolError(
         'MODULE_CODE_TOO_LARGE',
@@ -164,16 +156,15 @@ export function createDeployModuleTool(config: DeployModuleToolConfig) {
       }
     }
 
-    // UNSCOPED signer — critical. Do NOT add a capability
-    // callback here. See user-memory devnet-deploy-patterns.md.
+    // UNSCOPED signer — do NOT add a capability callback here.
     let builder = Pact.builder
       .execution(code)
       .addSigner(input.signerKey)
       .setMeta({
         chainId: input.chainId as never,
         gasLimit: input.gasLimit,
-        gasPrice,
-        senderAccount: input.sender ?? defaultSender
+        senderAccount: input.sender ?? defaultSender,
+        ...metaOverrides(input)
       })
       .setNetworkId(config.client.networkId);
 
@@ -184,26 +175,13 @@ export function createDeployModuleTool(config: DeployModuleToolConfig) {
     }
 
     const unsigned = builder.createTransaction();
+    const pre = await runLocalPreflight(config.client, input.chainId, unsigned, {
+      preflight: true,
+      signatureVerification: false
+    });
 
-    // Preflight — sigs present ⇒ sigVerification=true; else false.
-    const hasSigs = Array.isArray(input.sigs) && input.sigs.length > 0;
-    const txForLocal = hasSigs
-      ? { cmd: unsigned.cmd, hash: unsigned.hash, sigs: input.sigs }
-      : unsigned;
-
-    let pre: PreflightResponse;
-    try {
-      pre = await runLocalPreflight(config.client, input.chainId, txForLocal, {
-        signatureVerification: hasSigs
-      });
-    } catch (err) {
-      if (err instanceof McpToolError) throw err;
-      throw new McpToolError(
-        'DEPLOY_PREFLIGHT_ERROR',
-        `Preflight transport error: ${String(err).slice(0, 500)}`,
-        false
-      );
-    }
+    const clock = clockAheadWarning(unsigned.cmd, pre.blockTimeSec);
+    const warnings = clock ? [...pre.warnings, clock] : pre.warnings;
 
     if (pre.status === 'failure') {
       return {
@@ -213,49 +191,24 @@ export function createDeployModuleTool(config: DeployModuleToolConfig) {
             preflight: {
               ok: false,
               gasUsed: pre.gasUsed,
-              error: extractErrorMessage(pre.result).slice(0, 500)
-            },
-            deployed: false
+              error: extractErrorMessage(pre.result).slice(0, 1000)
+            }
           }
         ]
       };
-    }
-
-    // Preflight ok.
-    if (!hasSigs) {
-      return {
-        content: [
-          {
-            chainId: input.chainId,
-            preflight: { ok: true, gasUsed: pre.gasUsed },
-            deployed: false,
-            unsignedTx: { cmd: unsigned.cmd, hash: unsigned.hash }
-          }
-        ]
-      };
-    }
-
-    // Submit to /send.
-    const sendPath = `/chainweb/0.0/${config.client.networkId}/chain/${input.chainId}/pact/api/v1/send`;
-    const sendResp = await config.client.postJson<RawSendResponse>(sendPath, {
-      cmds: [{ cmd: unsigned.cmd, hash: unsigned.hash, sigs: input.sigs }]
-    });
-    const requestKey = sendResp.requestKeys?.[0];
-    if (typeof requestKey !== 'string' || requestKey.length === 0) {
-      throw new McpToolError(
-        'SEND_NO_REQUEST_KEY',
-        'Chainweb /send did not return a requestKey.',
-        false
-      );
     }
 
     return {
       content: [
         {
           chainId: input.chainId,
-          preflight: { ok: true, gasUsed: pre.gasUsed },
-          deployed: true,
-          requestKey
+          preflight: {
+            ok: true,
+            gasUsed: pre.gasUsed,
+            ...(warnings.length > 0 ? { warnings } : {}),
+            ...(pre.events.length > 0 ? { events: pre.events } : {})
+          },
+          unsignedTx: { cmd: unsigned.cmd, hash: unsigned.hash }
         }
       ]
     };

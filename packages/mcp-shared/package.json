@@ -1,6 +1,6 @@
 {
   "name": "@pact-community/mcp-shared",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Shared security baseline and utilities for Pact Community MCP servers",
   "type": "module",
   "private": false,
@@ -24,11 +24,11 @@
     "clean": "rm -rf dist tsconfig.tsbuildinfo"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.31.0",
-    "zod": "4.4.3"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "25.9.8",
+    "@types/node": "25.9.12",
     "@vitest/coverage-v8": "4.1.10",
     "typescript": "7.0.2",
     "vitest": "4.1.10"

@@ -7,7 +7,7 @@
  */
 
 import { z } from 'zod';
-import { McpToolError, sanitizeToolOutput } from '@pact-community/mcp-shared';
+import { McpToolError } from '@pact-community/mcp-shared';
 import type { ChainwebClient } from '../client/fetch.js';
 
 export const InfoInputShape = {};
@@ -21,9 +21,9 @@ export interface InfoResult {
   /** Latest block height per chain. Present iff /cut was reachable. */
   chainHeights?: Record<string, number>;
   /**
-   * Present iff /cut was reachable. Filled only for cut entries that carry
-   * a `creationTime` — chainweb-node 3.2 sends height and hash only, so
-   * this is empty there; use `chainweb_chain_time` for block times.
+   * Present only when the node's /cut entries carry a `creationTime`.
+   * chainweb-node 3.2 sends height and hash only, so it is absent there;
+   * use `chainweb_chain_time` for block times.
    */
   chainTimestamps?: Record<string, number>;
 }
@@ -62,25 +62,26 @@ export function createInfoTool(config: InfoToolConfig) {
   ): Promise<{ content: InfoResult[] }> {
     InfoInputSchema.parse(args ?? {});
 
-    const raw = await config.client.getJson<RawInfo>('/info');
+    const raw = (await config.client.getJson<RawInfo | null>('/info')) ?? {};
 
     const networkId =
       raw.networkId ?? raw.chainwebVersion ?? raw.nodeVersion ?? '';
     if (networkId !== expected) {
       throw new McpToolError(
         'NETWORK_ID_MISMATCH',
-        sanitizeToolOutput(
-          `Refusing to operate: the node is on a different network than configured. Expected '${expected}', got '${networkId}'.`
-        ).text,
+        `Refusing to operate: the node is on a different network than configured. Expected '${expected}', got '${networkId}'.`,
         false
       );
     }
 
-    const chainIds = Array.isArray(raw.nodeChains)
-      ? raw.nodeChains.map((c) => String(c))
-      : typeof raw.nodeNumberOfChains === 'number'
-        ? Array.from({ length: raw.nodeNumberOfChains }, (_, i) => String(i))
-        : [];
+    // The node lists its chains in no particular order ("16","9","0",…).
+    const chainIds = (
+      Array.isArray(raw.nodeChains)
+        ? raw.nodeChains.map((c) => String(c))
+        : typeof raw.nodeNumberOfChains === 'number'
+          ? Array.from({ length: raw.nodeNumberOfChains }, (_, i) => String(i))
+          : []
+    ).sort((a, b) => Number(a) - Number(b));
 
     // Best-effort /cut — if unreachable, omit the per-chain fields (not a failure).
     let chainTimestamps: Record<string, number> | undefined;
@@ -89,7 +90,7 @@ export function createInfoTool(config: InfoToolConfig) {
       const cut = await config.client.getJson<RawCut>(
         `/chainweb/0.0/${networkId}/cut`
       );
-      if (cut.hashes && typeof cut.hashes === 'object') {
+      if (cut && cut.hashes && typeof cut.hashes === 'object') {
         chainTimestamps = {};
         chainHeights = {};
         for (const [cid, entry] of Object.entries(cut.hashes)) {
@@ -113,7 +114,9 @@ export function createInfoTool(config: InfoToolConfig) {
       chainIds
     };
     if (chainHeights) result.chainHeights = chainHeights;
-    if (chainTimestamps) result.chainTimestamps = chainTimestamps;
+    if (chainTimestamps && Object.keys(chainTimestamps).length > 0) {
+      result.chainTimestamps = chainTimestamps;
+    }
     return { content: [result] };
   };
 }

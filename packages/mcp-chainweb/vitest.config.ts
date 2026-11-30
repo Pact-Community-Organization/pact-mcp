@@ -4,11 +4,14 @@
  */
 
 import { defineConfig } from 'vitest/config';
+import { testHome } from '../../vitest.test-home';
 
 export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // Keep test runs out of the real audit log (see vitest.test-home.ts).
+    env: { HOME: testHome },
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],

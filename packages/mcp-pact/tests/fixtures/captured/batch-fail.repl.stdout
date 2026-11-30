@@ -1,0 +1,2 @@
+batch-fail.repl:1:0-1:25:Trace: "FAILURE: batch-fail expected: 1, received: 2"
+batch-fail.repl:1:0-1:25:FAILURE: batch-fail expected: 1, received: 2

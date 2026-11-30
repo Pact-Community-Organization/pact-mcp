@@ -3,6 +3,32 @@
 All notable changes to `@pact-community/mcp-chainweb` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0]
+
+Full notes, with what was measured and where: the repository
+[CHANGELOG](https://github.com/Pact-Community-Organization/pact-mcp/blob/main/CHANGELOG.md).
+
+### Changed
+- **BREAKING** `chainweb_deploy_module` and `chainweb_continue_pact` build,
+  simulate and return `unsignedTx`; they no longer take `sigs` or submit.
+  Sign the hash and submit with `chainweb_send`.
+- A refusal is returned as `{ error: { code, message, retryable } }`.
+- `chainweb_poll` waits 45 s by default.
+
+### Fixed
+- A single-field object named `time`, `int` or `decimal` is no longer
+  collapsed into its field.
+- Results carry `events` and defpact `continuation`.
+- Successful results are sanitized too, and say when they were altered.
+- A devnet on any local port can be used.
+- `chainweb_spv_proof` reports a node's "not yet" answer as `ready: false`.
+- Requests time out after 30 s.
+
+### Added
+- `chainweb_local`: `returnUnsignedTx`.
+- `gasPrice`, `ttl`, `creationTime` on the tools that build a transaction,
+  with a warning when the creation time is ahead of the chain.
+
 ## [0.2.0] — v0.2 tools
 
 ### Added

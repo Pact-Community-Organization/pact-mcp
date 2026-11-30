@@ -1,0 +1,2 @@
+;; Loads cleanly and asserts nothing.
+(+ 1 2)

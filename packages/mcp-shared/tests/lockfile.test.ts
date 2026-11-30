@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { verifyToolsLock, resolveLockfilePath } from '../src/lockfile.js';
+import { z } from 'zod';
 import { McpToolError } from '../src/errors.js';
 
 // Mock filesystem
@@ -40,8 +41,7 @@ describe('lockfile', () => {
       const tools = {
         'test-tool': {
           inputSchema: {
-            name: 'test-tool',
-            type: 'object'
+            name: z.string()
           }
         }
       };

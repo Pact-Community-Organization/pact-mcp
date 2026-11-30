@@ -1,0 +1,6 @@
+broken.repl:3:0: Attempted to apply a closure to too many arguments
+ 3 | (+ 1 2 3)
+   | ^^^^^^^^^
+
+
+Load failed

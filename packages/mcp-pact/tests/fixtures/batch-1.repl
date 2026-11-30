@@ -1,1 +1,2 @@
-; batch-1.repl
+;; One passing expectation.
+(expect "batch1-a" 1 1)
