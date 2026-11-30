@@ -1,0 +1,122 @@
+# Lists the released servers in the public MCP registry
+# (https://registry.modelcontextprotocol.io).
+#
+# The registry lets a server be published under `io.github.<org>/…` only by
+# a credential that proves the organisation. A GitHub Actions OIDC token of
+# this repository does that; the interactive `mcp-publisher login github`
+# flow cannot read organisation roles and is refused. No token and no secret
+# is involved.
+#
+# It runs after the `release` workflow has published to npm — the registry
+# checks that the npm package of that version exists and carries the server's
+# name — and it can be started by hand to list a version that is already on
+# npm.
+
+name: mcp-registry
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish to the MCP registry
+    # By hand only from main; automatically only after a release that succeeded.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # Pinned, and verified against its Sigstore bundle below. Change it
+      # deliberately; never use the mutable `releases/latest` URL.
+      MCP_PUBLISHER_VERSION: v1.8.21
+      REGISTRY_URL: https://registry.modelcontextprotocol.io
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit that was released, not whatever main has become since.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+          mv mcp-publisher "$RUNNER_TEMP/mcp-publisher"
+
+      - name: Decide what to publish
+        # A manifest is published when it names the version its package.json
+        # has, npm serves that version, and the registry does not list it yet.
+        # Anything else stops the run before a login is made.
+        id: plan
+        run: |
+          set -euo pipefail
+          todo=""
+          for pkg in mcp-pact mcp-chainweb; do
+            dir="packages/$pkg"
+            name=$(jq -r '.name' "$dir/server.json")
+            version=$(jq -r '.version' "$dir/server.json")
+            npm_name=$(jq -r '.name' "$dir/package.json")
+            npm_version=$(jq -r '.version' "$dir/package.json")
+            if [ "$version" != "$npm_version" ]; then
+              echo "::error::$dir/server.json says $version, package.json says $npm_version"
+              exit 1
+            fi
+            if [ "$(jq -r '.mcpName' "$dir/package.json")" != "$name" ]; then
+              echo "::error::$dir/package.json mcpName is not $name"
+              exit 1
+            fi
+            if ! npm view "$npm_name@$version" version >/dev/null 2>&1; then
+              echo "::error::$npm_name@$version is not on npm; the registry would refuse it"
+              exit 1
+            fi
+            listed=$(curl --fail --silent --show-error --get \
+              --data-urlencode "search=$name" "$REGISTRY_URL/v0/servers?limit=100" \
+              | jq -r --arg n "$name" --arg v "$version" \
+                '[.servers[] | (.server // .) | select(.name == $n and .version == $v)] | length')
+            if [ "$listed" != "0" ]; then
+              echo "skip: $name $version is already listed"
+            else
+              echo "publish: $name $version"
+              todo="$todo $pkg"
+            fi
+          done
+          echo "todo=${todo# }" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to the MCP registry
+        if: steps.plan.outputs.todo != ''
+        run: '"$RUNNER_TEMP/mcp-publisher" login github-oidc'
+
+      - name: Publish
+        if: steps.plan.outputs.todo != ''
+        env:
+          TODO: ${{ steps.plan.outputs.todo }}
+        run: |
+          set -euo pipefail
+          for pkg in $TODO; do
+            echo "--- $pkg ---"
+            (cd "packages/$pkg" && "$RUNNER_TEMP/mcp-publisher" publish)
+          done
