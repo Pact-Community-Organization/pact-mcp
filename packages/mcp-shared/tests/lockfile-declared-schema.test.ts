@@ -1,10 +1,12 @@
 /**
- * @fileoverview The tool lock hashes what a tool declares to a client — its
- *               input as JSON Schema — not the layout of zod's objects.
+ * @fileoverview What the tool lock records for a tool, and what makes it
+ *               change: the input as JSON Schema, plus the validation JSON
+ *               Schema cannot express.
  */
 
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
+import * as zodV3 from 'zod/v3';
 import { generateToolsLockEntry } from '../src/lockfile.js';
 
 const entry = (shape: object) =>
@@ -14,40 +16,86 @@ const entry = (shape: object) =>
     }
   ).s.tools.t;
 
-describe('tool lock: declared schema', () => {
-  it('records the JSON Schema of a raw zod shape, readably', () => {
+describe('tool lock: what is recorded', () => {
+  it('the input as draft-07 JSON Schema, readable in the lockfile', () => {
     const { schema, hash } = entry({
       file: z.string().min(1).describe('Path to a file'),
       limit: z.number().int().min(1).max(10).default(5)
     });
     expect(hash).toMatch(/^sha256:[0-9a-f]{64}$/);
-    const parsed = JSON.parse(schema);
-    expect(parsed.properties.file).toEqual({
+    const { jsonSchema } = JSON.parse(schema);
+    expect(jsonSchema.$schema).toBe('http://json-schema.org/draft-07/schema#');
+    expect(jsonSchema.properties.file).toEqual({
       description: 'Path to a file',
       minLength: 1,
       type: 'string'
     });
-    expect(parsed.properties.limit).toMatchObject({
+    expect(jsonSchema.properties.limit).toMatchObject({
       default: 5,
       maximum: 10,
       minimum: 1,
       type: 'integer'
     });
-    expect(parsed.required).toEqual(['file']);
+    expect(jsonSchema.required).toEqual(['file']);
   });
 
-  // Each of these is a change a client would see, and the old lock — a hash
-  // of zod's own object layout — missed every one of them on zod 4.6.
+  it('and, per field, the checks JSON Schema leaves out', () => {
+    const { validation } = JSON.parse(
+      entry({
+        key: z
+          .string()
+          .max(8)
+          .regex(/^k/i)
+          .refine((s) => !s.includes('"')),
+        tags: z.array(z.string().regex(/x/)).optional()
+      }).schema
+    );
+    expect(validation['$."key"']).toBe(
+      'string|max_length,string_format:regex:/^k/i,custom'
+    );
+    expect(validation['$."tags"']).toBe('optional|');
+    expect(validation['$."tags".<innerType>']).toBe('array|');
+    expect(validation['$."tags".<innerType>.<element>']).toBe(
+      'string|string_format:regex:/x/'
+    );
+  });
+});
+
+describe('tool lock: what changes the hash', () => {
+  // Each of these is a change in what a tool accepts or declares.
   it.each([
-    ['a description', { f: z.string().describe('one') }, { f: z.string().describe('two') }],
+    ['a field description', { f: z.string().describe('one') }, { f: z.string().describe('two') }],
     ['a limit', { f: z.string().max(10) }, { f: z.string().max(11) }],
     ['a pattern', { f: z.string().regex(/^a$/) }, { f: z.string().regex(/^b$/) }],
     ['a default', { f: z.number().default(1) }, { f: z.number().default(2) }],
     ['optional vs required', { f: z.string() }, { f: z.string().optional() }],
     ['a type', { f: z.string() }, { f: z.number() }],
     ['a field name', { f: z.string() }, { g: z.string() }],
-    ['an added field', { f: z.string() }, { f: z.string(), g: z.boolean().optional() }]
-  ])('a change of %s changes the hash', (_what, before, after) => {
+    ['an added field', { f: z.string() }, { f: z.string(), g: z.boolean().optional() }],
+    // The next four are invisible in JSON Schema.
+    [
+      'a custom check being removed',
+      { f: z.string().refine((s) => !s.includes('"')) },
+      { f: z.string() }
+    ],
+    [
+      'a second custom check being added',
+      { f: z.string().refine((s) => s !== 'a') },
+      { f: z.string().refine((s) => s !== 'a').refine((s) => s !== 'b') }
+    ],
+    ['the flags of a pattern', { f: z.string().regex(/^a$/) }, { f: z.string().regex(/^a$/i) }],
+    ['unknown vs any', { f: z.unknown() }, { f: z.any() }],
+    [
+      'a custom check inside a nested object',
+      { o: z.object({ f: z.string().refine((s) => s.length > 0) }) },
+      { o: z.object({ f: z.string() }) }
+    ],
+    [
+      'a custom check on the elements of an array',
+      { a: z.array(z.string().refine((s) => s.length > 0)) },
+      { a: z.array(z.string()) }
+    ]
+  ])('%s', (_what, before, after) => {
     expect(entry(before).hash).not.toBe(entry(after).hash);
   });
 
@@ -56,36 +104,67 @@ describe('tool lock: declared schema', () => {
       entry({ file: z.string().describe('a .pact file') }).hash
     );
   });
+});
 
+describe('tool lock: what does not change the hash', () => {
   // The server checks its lock at startup, but nothing should depend on that
   // happening before the first call.
-  it('is the same before and after the schema has been used', () => {
+  it('using the schema', () => {
     const shape = {
-      file: z.string().min(1),
+      file: z.string().min(1).refine((s) => s !== 'x'),
       opts: z.object({ deep: z.array(z.number()).max(3) }).optional()
     };
-    const before = entry(shape).hash;
-    z.object(shape).parse({ file: 'x', opts: { deep: [1] } });
+    const before = entry(shape);
+    z.object(shape).parse({ file: 'y', opts: { deep: [1] } });
     expect(z.object(shape).safeParse({ file: '' }).success).toBe(false);
-    expect(entry(shape).hash).toBe(before);
+    z.toJSONSchema(z.object(shape));
+    expect(entry(shape)).toEqual(before);
   });
 
-  it('does not depend on the order fields were declared in', () => {
+  it('the order fields were declared in', () => {
     expect(entry({ a: z.string(), b: z.number() }).hash).toBe(
       entry({ b: z.number(), a: z.string() }).hash
     );
   });
 
-  it('accepts a tool with no inputs, a zod object, and a plain JSON Schema', () => {
-    expect(JSON.parse(entry({}).schema).type).toBe('object');
+  it('a shape and the equivalent zod object', () => {
     expect(entry(z.object({ a: z.string() })).hash).toBe(
       entry({ a: z.string() }).hash
     );
-    const plain = { type: 'object', properties: { a: { type: 'string' } } };
-    expect(JSON.parse(entry(plain).schema)).toEqual(plain);
+  });
+});
+
+describe('tool lock: fails closed', () => {
+  it('a tool with no inputs is locked as an empty object schema', () => {
+    const { jsonSchema } = JSON.parse(entry({}).schema);
+    expect(jsonSchema.type).toBe('object');
   });
 
-  it('a type JSON Schema cannot express does not break the lock', () => {
-    expect(() => entry({ when: z.date().optional(), any: z.unknown() })).not.toThrow();
+  // A lock that hashed something it did not understand could never fail.
+  it.each([
+    ['a plain JSON Schema', { type: 'object', properties: { a: { type: 'string' } } }],
+    ['a shape with a non-zod value', { a: z.string(), b: 'string' }],
+    ['a zod 3 schema', zodV3.z.object({ a: zodV3.z.string() })],
+    ['a shape of zod 3 types', { a: zodV3.z.string() }]
+  ])('%s is refused', (_what, input) => {
+    expect(() => entry(input as object)).toThrowError(
+      expect.objectContaining({ code: 'LOCKFILE_UNSUPPORTED_SCHEMA' })
+    );
+  });
+
+  it('a type JSON Schema cannot express is refused, as the SDK refuses it', () => {
+    expect(() => entry({ when: z.date() })).toThrow();
+  });
+
+  it('a field name with a quote or a backslash is encoded without ambiguity', () => {
+    const a = entry({ 'a"b': z.string(), c: z.string() });
+    const b = entry({ a: z.string(), 'b":{"c': z.string() });
+    expect(() => JSON.parse(a.schema)).not.toThrow();
+    expect(() => JSON.parse(b.schema)).not.toThrow();
+    expect(a.hash).not.toBe(b.hash);
+    expect(Object.keys(JSON.parse(a.schema).jsonSchema.properties).sort()).toEqual([
+      'a"b',
+      'c'
+    ]);
   });
 });

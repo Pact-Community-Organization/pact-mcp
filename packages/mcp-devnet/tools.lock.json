@@ -3,28 +3,28 @@
   "servers": {
     "pact-community-devnet": {
       "devnet_status": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet stack to query (Developer|Tester|Security).\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"}},\"required\":[\"agent\"],\"type\":\"object\"}",
-        "hash": "sha256:5e12e62be747903ec671a6c8da7ef3224734ac885cae11279e35ac7d9a7bd6e2"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet stack to query (Developer|Tester|Security).\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"}},\"required\":[\"agent\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"agent\\\"\":\"enum|\"}}",
+        "hash": "sha256:b2eb2a064c17be59764bd2792fc273a55400fb07efb029cdcb0da239900f2461"
       },
       "devnet_health": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet HTTP endpoint to probe.\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"}},\"required\":[\"agent\"],\"type\":\"object\"}",
-        "hash": "sha256:f8783a2edb477257bc0c294a8fe4dfb86380014fc377dd30c205866a66c32cea"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet HTTP endpoint to probe.\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"}},\"required\":[\"agent\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"agent\\\"\":\"enum|\"}}",
+        "hash": "sha256:4b1ceb61c9f82bf6b1fbbe0b47f04339ddde93c3653b70fa6026365540f03e10"
       },
       "devnet_logs": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet logs to read.\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"},\"service\":{\"description\":\"Optional compose service (e.g. \\\"bootstrap-node\\\").\",\"pattern\":\"^[a-z][a-z0-9-]{0,63}$\",\"type\":\"string\"},\"since\":{\"description\":\"Optional --since value. Duration like \\\"10m\\\" or ISO-8601 timestamp.\",\"type\":\"string\"},\"tail\":{\"default\":500,\"description\":\"Number of log lines to return (1..10000).\",\"maximum\":10000,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}",
-        "hash": "sha256:5be612abb522fb8f3a2854876c2007f554a1577a403f55d8b860efdd377c75b5"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet logs to read.\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"},\"service\":{\"description\":\"Optional compose service (e.g. \\\"bootstrap-node\\\").\",\"pattern\":\"^[a-z][a-z0-9-]{0,63}$\",\"type\":\"string\"},\"since\":{\"description\":\"Optional --since value. Duration like \\\"10m\\\" or ISO-8601 timestamp.\",\"type\":\"string\"},\"tail\":{\"default\":500,\"description\":\"Number of log lines to return (1..10000).\",\"maximum\":10000,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"agent\\\"\":\"enum|\",\"$.\\\"service\\\"\":\"optional|\",\"$.\\\"service\\\".<innerType>\":\"string|string_format:regex:/^[a-z][a-z0-9-]{0,63}$/\",\"$.\\\"since\\\"\":\"optional|\",\"$.\\\"since\\\".<innerType>\":\"string|\",\"$.\\\"tail\\\"\":\"default|\",\"$.\\\"tail\\\".<innerType>\":\"number|number_format:safeint,greater_than,less_than\"}}",
+        "hash": "sha256:bdd15a4e4476e86e1ae36fdb9c0870e4669c561c569f090ab1681509205e4c19"
       },
       "devnet_up": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet stack to start.\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"},\"forceRecreate\":{\"default\":false,\"description\":\"Pass --force-recreate to docker compose up.\",\"type\":\"boolean\"}},\"required\":[\"agent\"],\"type\":\"object\"}",
-        "hash": "sha256:b4ee4dcc87bd5ed9d1507f271842790db58a41a77a6c514d20e8df7ac4a619d5"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet stack to start.\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"},\"forceRecreate\":{\"default\":false,\"description\":\"Pass --force-recreate to docker compose up.\",\"type\":\"boolean\"}},\"required\":[\"agent\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"agent\\\"\":\"enum|\",\"$.\\\"forceRecreate\\\"\":\"default|\",\"$.\\\"forceRecreate\\\".<innerType>\":\"boolean|\"}}",
+        "hash": "sha256:feb51223fc67b43056c49e3cf2f9d7578fbd0054c1a9d1bfbea6bc9535cc8b4f"
       },
       "devnet_down": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet stack to stop.\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"},\"wipeVolumes\":{\"default\":false,\"description\":\"DATA LOSS — also delete named volumes (docker compose down -v).\",\"type\":\"boolean\"}},\"required\":[\"agent\"],\"type\":\"object\"}",
-        "hash": "sha256:404ba17cc667bb23d92ac2df29797d8865f547b42eb138a1d0ea82ed661e7954"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet stack to stop.\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"},\"wipeVolumes\":{\"default\":false,\"description\":\"DATA LOSS — also delete named volumes (docker compose down -v).\",\"type\":\"boolean\"}},\"required\":[\"agent\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"agent\\\"\":\"enum|\",\"$.\\\"wipeVolumes\\\"\":\"default|\",\"$.\\\"wipeVolumes\\\".<innerType>\":\"boolean|\"}}",
+        "hash": "sha256:e552a3527820dd1e65e922d9a5858a07073a54d4a1e4a909cbed1c75f10908df"
       },
       "devnet_reset": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet stack to reset (DATA LOSS).\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"}},\"required\":[\"agent\"],\"type\":\"object\"}",
-        "hash": "sha256:50e203d71cb514588756b2582080a696e7bdec163822a1279335ddea1d23e4b2"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"agent\":{\"description\":\"Agent whose devnet stack to reset (DATA LOSS).\",\"enum\":[\"Developer\",\"Tester\",\"Security\"],\"type\":\"string\"}},\"required\":[\"agent\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"agent\\\"\":\"enum|\"}}",
+        "hash": "sha256:3a6b3bdbc8f1b849ad836e141b6e1f6514a534d09bc46d41bb7d108e6c487e94"
       }
     }
   }

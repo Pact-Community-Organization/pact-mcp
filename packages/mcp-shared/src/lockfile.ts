@@ -136,7 +136,7 @@ export function verifyToolsLock(
     }
 
     // Canonicalize current schema and compute hash
-    const canonicalSchema = canonicalizeSchema(declaredSchema(toolConfig.inputSchema));
+    const canonicalSchema = canonicalizeSchema(declaredSchema(toolName, toolConfig.inputSchema));
     const currentHash = hashSchema(canonicalSchema);
 
     if (currentHash !== lockEntry.hash) {
@@ -164,20 +164,35 @@ export function verifyToolsLock(
 }
 
 /**
- * What a tool declares to a client: its input as JSON Schema.
+ * What the lock records for one tool: its input, described two ways.
  *
- * The lock exists to notice when that declaration changes. It used to hash
- * the zod objects themselves — their own enumerable properties — which is an
- * accident of how one zod version lays out its internals: it missed
- * descriptions, it changed when zod did, and from zod 4.6 on it was nearly
- * empty (no limits or patterns; two different tools hashed alike) and
- * changed once a schema had been used. The JSON Schema is the thing a client is actually
- * shown, and it is the same before and after use.
+ *  - `jsonSchema` — the input as JSON Schema, generated with the options the
+ *    MCP SDK uses to answer `tools/list` (draft-07, input side). This is the
+ *    declaration a client is given: field names, types, limits, patterns,
+ *    defaults and field descriptions.
+ *  - `validation` — what JSON Schema cannot say and the server still
+ *    enforces: for every field, its zod type and the kind of each check on
+ *    it, including custom checks (`.refine`) and the flags of a regular
+ *    expression. A guard such as "the key may not contain a quote" exists
+ *    only here; a lock that recorded JSON Schema alone would not notice it
+ *    being deleted.
  *
- * Accepts what servers register: a raw shape (`{ field: zodType }`) or a zod
- * schema. Anything else is taken to be JSON Schema already.
+ * The lock used to hash the zod objects themselves — their own enumerable
+ * properties — which is an accident of how one zod version lays out its
+ * internals: it missed descriptions, it changed when zod did, and from
+ * zod 4.6 on it was nearly empty (no limits or patterns; two different tools
+ * hashed alike) and changed once a schema had been used. What is read here
+ * is named explicitly — `def.type`, `def.checks` and the fields that hold
+ * child schemas — and is the same before and after use.
+ *
+ * It does not record the body of a custom check, only that one is there,
+ * nor a tool's own description, title or annotations.
+ *
+ * Accepts what a server registers: a raw shape (`{ field: zodType }`, which
+ * may be empty) or a zod 4 schema. Anything else is refused: a lock that
+ * hashed an input it did not understand would be a lock that cannot fail.
  */
-function declaredSchema(inputSchema: object): unknown {
+function declaredSchema(toolName: string, inputSchema: object): unknown {
   const isZod = (v: unknown): v is z.ZodType =>
     typeof v === 'object' && v !== null && '_zod' in v;
   let schema: z.ZodType;
@@ -186,57 +201,105 @@ function declaredSchema(inputSchema: object): unknown {
   } else if (Object.values(inputSchema).every(isZod)) {
     schema = z.object(inputSchema as z.ZodRawShape);
   } else {
-    return inputSchema;
+    throw new McpToolError(
+      'LOCKFILE_UNSUPPORTED_SCHEMA',
+      `Tool '${toolName}': the input schema is neither a zod 4 schema nor a shape of zod 4 types, so it cannot be locked.`,
+      false
+    );
   }
-  return sortRequired(
-    z.toJSONSchema(schema, { unrepresentable: 'any', io: 'input' })
-  );
+  return {
+    jsonSchema: z.toJSONSchema(schema, { target: 'draft-7', io: 'input' }),
+    validation: describeValidation(schema)
+  };
+}
+
+/** Fields of a zod definition that hold child schemas. */
+const CHILD_FIELDS = [
+  'innerType',
+  'element',
+  'keyType',
+  'valueType',
+  'rest',
+  'left',
+  'right',
+  'in',
+  'out'
+] as const;
+const CHILD_LIST_FIELDS = ['options', 'items'] as const;
+
+/**
+ * For every node of a schema, by path: its type and its checks, as
+ * `type|check,check,…`.
+ */
+function describeValidation(root: z.ZodType): Record<string, string> {
+  const out: Array<[string, string]> = [];
+  const hasDef = (v: unknown): v is z.ZodType =>
+    typeof v === 'object' && v !== null && '_zod' in v;
+  const visit = (node: z.ZodType, path: string, depth: number): void => {
+    if (depth > 64) return;
+    const def = node._zod.def as unknown as Record<string, unknown>;
+    const checks = Array.isArray(def['checks']) ? def['checks'] : [];
+    const kinds = checks.map((c) => {
+      const cd = (c as { _zod?: { def?: Record<string, unknown> } })._zod?.def ?? {};
+      const pattern = cd['pattern'];
+      return [
+        String(cd['check'] ?? 'unknown'),
+        typeof cd['format'] === 'string' ? cd['format'] : '',
+        pattern instanceof RegExp ? `/${pattern.source}/${pattern.flags}` : ''
+      ]
+        .filter((part) => part.length > 0)
+        .join(':');
+    });
+    out.push([path, `${String(def['type'])}|${kinds.join(',')}`]);
+
+    const shape = def['shape'];
+    if (shape && typeof shape === 'object') {
+      for (const [key, child] of Object.entries(shape)) {
+        if (hasDef(child)) visit(child, `${path}.${JSON.stringify(key)}`, depth + 1);
+      }
+    }
+    for (const field of CHILD_FIELDS) {
+      const child = def[field];
+      if (hasDef(child)) visit(child, `${path}.<${field}>`, depth + 1);
+    }
+    for (const field of CHILD_LIST_FIELDS) {
+      const list = def[field];
+      if (Array.isArray(list)) {
+        list.forEach((child, index) => {
+          if (hasDef(child)) visit(child, `${path}.<${field}:${index}>`, depth + 1);
+        });
+      }
+    }
+  };
+  visit(root, '$', 0);
+  return Object.fromEntries(out);
 }
 
 /**
- * `required` lists field names in declaration order; the order means
- * nothing, so it is sorted and reordering fields is not a drift.
+ * Canonicalize a JSON value: object keys sorted, everything else as
+ * `JSON.stringify` writes it. One value has exactly one canonical string.
  */
-function sortRequired(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(sortRequired);
-  if (!node || typeof node !== 'object') return node;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(node)) {
-    out[k] =
-      k === 'required' && Array.isArray(v) && v.every((x) => typeof x === 'string')
-        ? [...(v as string[])].sort()
-        : sortRequired(v);
-  }
-  return out;
-}
-
-/**
- * Canonicalize tool schema for deterministic hashing
- * 
- * Sorts object keys recursively and removes whitespace to ensure
- * identical schemas produce identical hashes regardless of key order.
- */
-function canonicalizeSchema(schema: any): string {
-  if (schema === null || schema === undefined) {
-    return 'null';
-  }
-
-  if (typeof schema !== 'object') {
-    return JSON.stringify(schema);
-  }
-
-  if (Array.isArray(schema)) {
-    return '[' + schema.map(canonicalizeSchema).join(',') + ']';
-  }
-
-  // Sort object keys for deterministic ordering
-  const sortedKeys = Object.keys(schema).sort();
-  const pairs = sortedKeys.map(key => {
-    const value = canonicalizeSchema(schema[key]);
-    return `"${key}":${value}`;
-  });
-
-  return '{' + pairs.join(',') + '}';
+function canonicalizeSchema(schema: unknown): string {
+  const order = (value: unknown, key?: string): unknown => {
+    if (Array.isArray(value)) {
+      // `required` lists field names in declaration order; the order means
+      // nothing, so reordering fields is not a drift.
+      const items = value.map((item) => order(item));
+      return key === 'required' && items.every((item) => typeof item === 'string')
+        ? [...(items as string[])].sort()
+        : items;
+    }
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+          .map((k) => [k, order((value as Record<string, unknown>)[k], k)])
+      );
+    }
+    return value;
+  };
+  return JSON.stringify(order(schema)) ?? 'null';
 }
 
 /**
@@ -267,7 +330,7 @@ export function generateToolsLockEntry(
   const toolEntries: Record<string, ToolLockEntry> = {};
   
   for (const [toolName, toolConfig] of Object.entries(tools)) {
-    const canonicalSchema = canonicalizeSchema(declaredSchema(toolConfig.inputSchema));
+    const canonicalSchema = canonicalizeSchema(declaredSchema(toolName, toolConfig.inputSchema));
     const hash = hashSchema(canonicalSchema);
     
     toolEntries[toolName] = {

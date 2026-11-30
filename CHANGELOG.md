@@ -17,19 +17,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `require`, so no override can fix it, and the server never loads it —
   `@kadena/client` references WalletConnect in its types only.
   `tests/security/unreachable-advisory.test.ts` loads the built server in a fresh
-  process, runs every tool that builds a transaction, and fails if anything on
-  that path is loaded; if it ever does, the exception must go.
+  process, runs each of the six tools that build a transaction up to the network
+  call, and fails if anything on that path is loaded; if it ever does, the
+  exception must go.
 
 ### Changed
-- `mcp-shared`: the tool lock (`tools.lock.json`) now hashes each tool's input
-  as the **JSON Schema a client is shown**, instead of the enumerable properties
-  of the zod objects. The old hash was an accident of zod's internal layout: it
-  never covered descriptions, and on zod 4.6 it was nearly empty (no limits or
-  patterns either; two different tools hashed alike) and changed once a schema
-  had been used. The
-  lock now notices a changed description, limit, pattern, default or type, is
-  the same before and after use, and its `schema` field is readable in a diff.
-  All lockfiles are regenerated. A lockfile supplied through
+- `mcp-shared`: the tool lock (`tools.lock.json`) no longer hashes the
+  enumerable properties of the zod objects. That hash was an accident of zod's
+  internal layout: it never covered descriptions, and on zod 4.6 it was nearly
+  empty (no limits or patterns; two different tools hashed alike) and changed
+  once a schema had been used. The lock now records, per tool:
+  - the input as JSON Schema, generated with the options the MCP SDK uses for
+    `tools/list` (draft-07, input side): field names, types, limits, patterns,
+    defaults and field descriptions;
+  - what JSON Schema cannot say: each field's zod type and the kind of every
+    check on it, including custom checks (`.refine`) and regular-expression
+    flags — so removing a guard such as the quote check on
+    `chainweb_read_table`'s key is a drift.
+  It is the same before and after a schema is used, readable in a diff, and it
+  refuses an input it cannot interpret instead of hashing it blindly. It does
+  not record the body of a custom check, nor a tool's own description, title
+  or annotations. All lockfiles are regenerated; one supplied through
   `PACT_COMMUNITY_TOOLS_LOCKFILE` has to be regenerated too.
 
 ### Changed

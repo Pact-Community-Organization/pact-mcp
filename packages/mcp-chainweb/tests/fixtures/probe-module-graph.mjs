@@ -1,6 +1,7 @@
 /**
- * Loads the built server, runs every tool that builds a transaction, and
- * prints which third-party packages ended up in the process.
+ * Loads the built server, runs each of the six tools that build a
+ * transaction with @kadena/client up to the network call, and prints which
+ * third-party packages ended up in the process.
  *
  * Run as its own process by tests/security/unreachable-advisory.test.ts, so
  * that nothing a test runner loaded is counted.
@@ -27,9 +28,17 @@ if (typeof Module.registerHooks === 'function') {
 
 const { buildMcpServerWithClient } = await load('server.js');
 const { createChainwebClient } = await load('client/fetch.js');
-const { createLocalTool } = await load('tools/local.js');
-const { createDeployModuleTool } = await load('tools/deploy-module.js');
-const { createContinuePactTool } = await load('tools/continue-pact.js');
+
+// Every tool that builds a transaction with @kadena/client — all six.
+const builders = {
+  local: (await load('tools/local.js')).createLocalTool,
+  deployModule: (await load('tools/deploy-module.js')).createDeployModuleTool,
+  continuePact: (await load('tools/continue-pact.js')).createContinuePactTool,
+  readTable: (await load('tools/read-table.js')).createReadTableTool,
+  keys: (await load('tools/keys.js')).createKeysTool,
+  principalNamespace: (await load('tools/principal-namespace.js'))
+    .createPrincipalNamespaceTool
+};
 
 // Nothing listens on port 9: each call builds its transaction, then fails
 // to connect. Building is the part that could pull in signing code.
@@ -40,33 +49,38 @@ const client = createChainwebClient({
 });
 buildMcpServerWithClient(client);
 const key = 'a'.repeat(64);
-const calls = [
-  () =>
-    createLocalTool({ client })({
-      chainId: '0',
-      code: '(+ 1 2)',
-      preflight: true,
-      signers: [{ publicKey: key, capabilities: [{ name: 'coin.GAS', args: [] }] }]
-    }),
-  () =>
-    createDeployModuleTool({ client })({
-      chainId: '0',
-      module: { code: '(module m G (defcap G () true))' },
-      signerKey: key
-    }),
-  () =>
-    createContinuePactTool({ client })({
-      pactId: 'p',
-      step: 1,
-      targetChainId: '1',
-      signerKey: key
-    })
-];
-for (const call of calls) {
+const calls = {
+  local: {
+    chainId: '0',
+    code: '(+ 1 2)',
+    preflight: true,
+    signers: [{ publicKey: key, capabilities: [{ name: 'coin.GAS', args: [] }] }]
+  },
+  deployModule: {
+    chainId: '0',
+    module: { code: '(module m G (defcap G () true))' },
+    signerKey: key
+  },
+  continuePact: { pactId: 'p', step: 1, targetChainId: '1', signerKey: key },
+  readTable: { chainId: '0', module: 'coin', table: 'coin-table', key: 'k' },
+  keys: { chainId: '0', module: 'coin', table: 'coin-table' },
+  principalNamespace: { chainId: '0', keyset: { keys: [key] } }
+};
+
+// A call must get as far as the network. One that stops earlier — refused
+// input, a renamed export — built nothing, and a probe that built nothing
+// proves nothing.
+const reached = [];
+for (const [name, args] of Object.entries(calls)) {
   try {
-    await call();
-  } catch {
-    /* connection refused, as intended */
+    await builders[name]({ client })(args);
+    throw new Error(`${name}: expected a connection failure, got a result`);
+  } catch (error) {
+    if (error?.code !== 'NETWORK_REQUEST_FAILED') {
+      process.stderr.write(`${name} did not reach the network: ${error?.message ?? error}\n`);
+      process.exit(2);
+    }
+    reached.push(name);
   }
 }
 
@@ -81,4 +95,4 @@ for (const file of files) {
   const parts = file.slice(at + '/node_modules/'.length).split('/');
   packages.add(parts[0].startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0]);
 }
-process.stdout.write(JSON.stringify({ packages: [...packages].sort() }));
+process.stdout.write(JSON.stringify({ packages: [...packages].sort(), reached }));

@@ -52,9 +52,12 @@ Each audit entry contains:
 
 ### 🔧 Tool Schema Locking
 
-Each tool's input is locked as the JSON Schema a client is shown — names,
-types, limits, patterns, defaults and descriptions. A server refuses to start
-when what it would declare differs from what is locked.
+Each tool's input is locked in two parts: as JSON Schema (field names,
+types, limits, patterns, defaults and field descriptions), and as the list of
+checks on every field, which covers what JSON Schema cannot express — custom
+checks and regular-expression flags. A server refuses to start when either
+differs from what is locked. The lock does not cover the body of a custom
+check, nor a tool's own description, title or annotations.
 
 `tools.lock.json` format:
 ```json

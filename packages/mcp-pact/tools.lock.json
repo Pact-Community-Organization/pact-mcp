@@ -3,28 +3,28 @@
   "servers": {
     "pact-community-pact": {
       "pact_repl_run": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"file\":{\"description\":\"Path to a .repl file, relative to the workspace root.\",\"minLength\":1,\"type\":\"string\"}},\"required\":[\"file\"],\"type\":\"object\"}",
-        "hash": "sha256:b2e1bfa94f56530b1a86d46ea590aa6bed8eb92479bdb1b50c6505c92c78f9d3"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"file\":{\"description\":\"Path to a .repl file, relative to the workspace root.\",\"minLength\":1,\"type\":\"string\"}},\"required\":[\"file\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"file\\\"\":\"string|min_length\"}}",
+        "hash": "sha256:a37d7f2caa7e8875d3d5f35b5a0ed095c072fd28b954e198f17fbd04354233f0"
       },
       "pact_module_scan": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"file\":{\"description\":\"Path to a .pact file, relative to the workspace root.\",\"minLength\":1,\"type\":\"string\"}},\"required\":[\"file\"],\"type\":\"object\"}",
-        "hash": "sha256:93da8e40fc389d80ac2ffa98b7a8c5a8e2e91827d47c9abbdb08b263a48dd12b"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"file\":{\"description\":\"Path to a .pact file, relative to the workspace root.\",\"minLength\":1,\"type\":\"string\"}},\"required\":[\"file\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"file\\\"\":\"string|min_length\"}}",
+        "hash": "sha256:ca006f9473b668cf087ee1d1d2786633f1866a07415d894e5d2666629da62ea3"
       },
       "pact_repl_run_many": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"failFast\":{\"default\":false,\"description\":\"Abort on first non-zero exit and return partial results.\",\"type\":\"boolean\"},\"files\":{\"description\":\"Array of workspace-relative .repl file paths to run sequentially.\",\"items\":{\"minLength\":1,\"type\":\"string\"},\"maxItems\":50,\"minItems\":1,\"type\":\"array\"}},\"required\":[\"files\"],\"type\":\"object\"}",
-        "hash": "sha256:d568fac592c90279745bc95d9776785675128ddc07672b7ef4f977dbb2164f78"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"failFast\":{\"default\":false,\"description\":\"Abort on first non-zero exit and return partial results.\",\"type\":\"boolean\"},\"files\":{\"description\":\"Array of workspace-relative .repl file paths to run sequentially.\",\"items\":{\"minLength\":1,\"type\":\"string\"},\"maxItems\":50,\"minItems\":1,\"type\":\"array\"}},\"required\":[\"files\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"failFast\\\"\":\"default|\",\"$.\\\"failFast\\\".<innerType>\":\"boolean|\",\"$.\\\"files\\\"\":\"array|min_length,max_length\",\"$.\\\"files\\\".<element>\":\"string|min_length\"}}",
+        "hash": "sha256:99d496677be20f5e7cbba51a9b289f3c71b767fd6620ff2eb3bb2329c9fcc5b8"
       },
       "pact_gas_estimate": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"file\":{\"description\":\"Workspace-relative path to a .repl file with gas probes.\",\"minLength\":1,\"type\":\"string\"},\"gasLimit\":{\"default\":150000,\"description\":\"Informational gas ceiling (chainweb cap = 150_000).\",\"maximum\":150000,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"file\"],\"type\":\"object\"}",
-        "hash": "sha256:08d4306e0270f989bfde8e0058cb5fbf8514abd2b9c825dddae7521a04b482f5"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"file\":{\"description\":\"Workspace-relative path to a .repl file with gas probes.\",\"minLength\":1,\"type\":\"string\"},\"gasLimit\":{\"default\":150000,\"description\":\"Informational gas ceiling (chainweb cap = 150_000).\",\"maximum\":150000,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"file\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"file\\\"\":\"string|min_length\",\"$.\\\"gasLimit\\\"\":\"default|\",\"$.\\\"gasLimit\\\".<innerType>\":\"number|number_format:safeint,greater_than,less_than\"}}",
+        "hash": "sha256:3e0a25e2b6963dce470d4c92a578017012659b9dfb5017cfb15bee8708ea4e13"
       },
       "pact_interface_diff": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"after\":{\"description\":\"Workspace-relative path to the AFTER .pact file.\",\"minLength\":1,\"type\":\"string\"},\"before\":{\"description\":\"Workspace-relative path to the BEFORE .pact file.\",\"minLength\":1,\"type\":\"string\"}},\"required\":[\"after\",\"before\"],\"type\":\"object\"}",
-        "hash": "sha256:fdd350660e1c65f2db08a5b3094b8b14874bd19eeb554b3a36e71c4c8e2d659d"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"after\":{\"description\":\"Workspace-relative path to the AFTER .pact file.\",\"minLength\":1,\"type\":\"string\"},\"before\":{\"description\":\"Workspace-relative path to the BEFORE .pact file.\",\"minLength\":1,\"type\":\"string\"}},\"required\":[\"after\",\"before\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"after\\\"\":\"string|min_length\",\"$.\\\"before\\\"\":\"string|min_length\"}}",
+        "hash": "sha256:63f4b85e0fce15f083066be5b50e141729480ed4dd367ee55e91f130ca376555"
       },
       "pact_fmt_check": {
-        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"files\":{\"description\":\"Array of workspace-relative .pact or .repl file paths.\",\"items\":{\"minLength\":1,\"type\":\"string\"},\"maxItems\":100,\"minItems\":1,\"type\":\"array\"}},\"required\":[\"files\"],\"type\":\"object\"}",
-        "hash": "sha256:a0615345ae6685defc855ed52884f382e159e051c74e8217549cabd130be5f85"
+        "schema": "{\"jsonSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"files\":{\"description\":\"Array of workspace-relative .pact or .repl file paths.\",\"items\":{\"minLength\":1,\"type\":\"string\"},\"maxItems\":100,\"minItems\":1,\"type\":\"array\"}},\"required\":[\"files\"],\"type\":\"object\"},\"validation\":{\"$\":\"object|\",\"$.\\\"files\\\"\":\"array|min_length,max_length\",\"$.\\\"files\\\".<element>\":\"string|min_length\"}}",
+        "hash": "sha256:9f8631deab66e826797720f2f11bbc821fc25bd71a7ddac4345eb679b8802b27"
       }
     }
   }
