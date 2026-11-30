@@ -21,7 +21,7 @@
     "eslint": "10.11.0",
     "prettier": "3.9.9",
     "typescript": "7.0.2",
-    "vite": "6.4.3",
+    "vite": "6.4.6",
     "vitest": "4.1.10"
   },
   "packageManager": "pnpm@9.15.1",
@@ -34,7 +34,14 @@
       "nanoid": "^3.3.18",
       "hono": "^4.12.34",
       "ip-address": "^10.3.1",
-      "qs": "^6.16.0"
+      "qs": "^6.16.0",
+      "source-map-js": "^1.2.2",
+      "body-parser": "^2.4.0"
+    },
+    "auditConfig": {
+      "ignoreGhsas": [
+        "GHSA-qr28-fpjm-wq7f"
+      ]
     }
   },
   "author": "Pact Community",

@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Dependencies: `@modelcontextprotocol/sdk` 1.31.0 → 1.32.2 (GHSA-22jm-h49p-29qw,
+  GHSA-46jr-4wx8-v453), `zod` 4.4.3 → 4.6.7 (GHSA-mrhx-c7xc-m3w5), `vite` 6.4.3 →
+  6.4.6 (GHSA-587h-7wmj-h5pm), and `body-parser` ≥ 2.4.0 and `source-map-js` ≥ 1.2.2
+  through overrides. `pnpm audit --audit-level=high` goes from 7 high to 0.
+- `decode-uri-component` (GHSA-qr28-fpjm-wq7f) is ignored in the audit, on a
+  measured ground: its only patched release is ESM-only and its consumer loads it
+  with `require`, so no override can fix it, and the server never loads it —
+  `@kadena/client` references WalletConnect in its types only.
+  `tests/security/unreachable-advisory.test.ts` loads the built server in a fresh
+  process, runs each of the six tools that build a transaction up to the network
+  call, and fails if anything on that path is loaded; if it ever does, the
+  exception must go.
+
+### Changed
+- `mcp-shared`: the tool lock (`tools.lock.json`) no longer hashes the
+  enumerable properties of the zod objects. That hash was an accident of zod's
+  internal layout: it never covered descriptions, and on zod 4.6 it was nearly
+  empty (no limits or patterns; two different tools hashed alike) and changed
+  once a schema had been used. The lock now records, per tool:
+  - the input as JSON Schema, generated with the options the MCP SDK uses for
+    `tools/list` (draft-07, input side): field names, types, limits, patterns,
+    defaults and field descriptions;
+  - what JSON Schema cannot say: each field's zod type and the kind of every
+    check on it, including custom checks (`.refine`) and regular-expression
+    flags — so removing a guard such as the quote check on
+    `chainweb_read_table`'s key is a drift.
+  It is the same before and after a schema is used, readable in a diff, and it
+  refuses an input it cannot interpret instead of hashing it blindly. It does
+  not record the body of a custom check, nor a tool's own description, title
+  or annotations. All lockfiles are regenerated; one supplied through
+  `PACT_COMMUNITY_TOOLS_LOCKFILE` has to be regenerated too.
+
 ### Changed
 - **BREAKING** — every tool is renamed from `<server>.<tool>` to `<server>_<tool>`
   (`pact.repl_run` -> `pact_repl_run`, `chainweb.local` -> `chainweb_local`, and so on
