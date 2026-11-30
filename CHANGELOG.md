@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The MCP registry listing is published by a workflow (`mcp-registry`) after
+  each release, with the repository's own GitHub Actions identity. The
+  registry no longer accepts an organisation's servers from an interactive
+  login, so the listing had stayed at 0.2.x while npm moved on.
+
 ## [0.4.0] - 2026-11-30
 
 `mcp-pact` 0.4.0 · `mcp-chainweb` 0.4.0 · `mcp-shared` 1.2.0
