@@ -16,7 +16,8 @@ import {
   cleanupFakeDocker,
   createTempWorkspace,
   cleanupTempWorkspace,
-  VALID_COMPOSE_CONTENT
+  VALID_COMPOSE_CONTENT,
+  createFakeScript
 } from '../fixtures/fake-docker.js';
 
 const fakes: string[] = [];
@@ -85,13 +86,12 @@ describe('devnet_up (GATED)', () => {
   it('adds --force-recreate when requested', async () => {
     const { ws, bin } = seed();
     // Script that echoes its argv as stdout so the up-step inspects it
-    const script = path.join(os.tmpdir(), `fake-up-${Date.now()}`);
     const src = `#!/usr/bin/env node
 const a = process.argv.slice(2).join(' ');
 process.stdout.write(a + '\\n');
 process.exit(0);
 `;
-    fs.writeFileSync(script, src, { mode: 0o755 });
+    const script = createFakeScript(src);
     fakes.push(script);
     const tool = createUpTool({
       workspaceRoot: ws,
@@ -138,12 +138,11 @@ describe('devnet_down (GATED)', () => {
 
   it('invokes down -v when both flags are set and wipeVolumes:true', async () => {
     const { ws } = seed();
-    const script = path.join(os.tmpdir(), `fake-down-${Date.now()}`);
     const src = `#!/usr/bin/env node
 process.stdout.write(process.argv.slice(2).join(' ') + '\\n');
 process.exit(0);
 `;
-    fs.writeFileSync(script, src, { mode: 0o755 });
+    const script = createFakeScript(src);
     fakes.push(script);
     const tool = createDownTool({
       workspaceRoot: ws,
@@ -159,12 +158,11 @@ process.exit(0);
 
   it('does NOT pass -v when wipeVolumes:false', async () => {
     const { ws } = seed();
-    const script = path.join(os.tmpdir(), `fake-down2-${Date.now()}`);
     const src = `#!/usr/bin/env node
 process.stdout.write(process.argv.slice(2).join(' ') + '\\n');
 process.exit(0);
 `;
-    fs.writeFileSync(script, src, { mode: 0o755 });
+    const script = createFakeScript(src);
     fakes.push(script);
     const tool = createDownTool({
       workspaceRoot: ws,
@@ -207,12 +205,11 @@ describe('devnet_reset (GATED)', () => {
 
   it('runs down -v then up --force-recreate on success', async () => {
     const { ws } = seed();
-    const script = path.join(os.tmpdir(), `fake-reset-${Date.now()}`);
     const src = `#!/usr/bin/env node
 process.stdout.write(process.argv.slice(2).join(' ') + '\\n');
 process.exit(0);
 `;
-    fs.writeFileSync(script, src, { mode: 0o755 });
+    const script = createFakeScript(src);
     fakes.push(script);
     const tool = createResetTool({
       workspaceRoot: ws,
@@ -228,12 +225,11 @@ process.exit(0);
 
   it('aborts up-step if down-step fails', async () => {
     const { ws } = seed();
-    const script = path.join(os.tmpdir(), `fake-reset-fail-${Date.now()}`);
     const src = `#!/usr/bin/env node
 process.stderr.write('boom\\n');
 process.exit(1);
 `;
-    fs.writeFileSync(script, src, { mode: 0o755 });
+    const script = createFakeScript(src);
     fakes.push(script);
     const tool = createResetTool({
       workspaceRoot: ws,
