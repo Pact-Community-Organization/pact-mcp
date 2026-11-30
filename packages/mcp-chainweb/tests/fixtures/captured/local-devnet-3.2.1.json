@@ -1,0 +1,239 @@
+{
+  "_source": "chainweb-node 3.2.1 devnet, POST /pact/api/v1/local, captured 2026-11-29. sender00 is the public devnet test account.",
+  "transferPreflight": {
+    "preflightResult": {
+      "gas": 232,
+      "result": {
+        "status": "success",
+        "data": "Write succeeded"
+      },
+      "reqKey": "yYgjsFTwpgMOk-zSlsCINN6y7-7w7gxCt6PSktCbRUc",
+      "logs": "YCi0LsMZHglOfYEZ8HSSEt3B6KwYTK5ZAlXAMI6ymkU",
+      "events": [
+        {
+          "params": [
+            "sender00",
+            "sender01",
+            1
+          ],
+          "name": "TRANSFER",
+          "module": {
+            "namespace": null,
+            "name": "coin"
+          },
+          "moduleHash": "rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4"
+        },
+        {
+          "params": [
+            "sender00",
+            "NoMiner",
+            2.32e-05
+          ],
+          "name": "TRANSFER",
+          "module": {
+            "namespace": null,
+            "name": "coin"
+          },
+          "moduleHash": "rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4"
+        }
+      ],
+      "metaData": {
+        "blockHeight": 1543245,
+        "blockTime": 1795988349474066,
+        "prevBlockHash": "5x6TXF-RGIfTzfeWkrhL56SWeSvI7d_gYuZDLPZxubw",
+        "publicMeta": {
+          "chainId": "0",
+          "creationTime": 1795988358,
+          "gasLimit": 5000,
+          "gasPrice": 1e-07,
+          "sender": "sender00",
+          "ttl": 900
+        }
+      },
+      "continuation": null,
+      "txId": 1578602
+    },
+    "preflightWarnings": []
+  },
+  "transferEval": {
+    "gas": 157,
+    "result": {
+      "status": "success",
+      "data": "Write succeeded"
+    },
+    "reqKey": "yYgjsFTwpgMOk-zSlsCINN6y7-7w7gxCt6PSktCbRUc",
+    "logs": "bicXcGulpbS9QZ7Lv8vwZ61WEPvcQPrVrkmOHfI5fCI",
+    "events": [
+      {
+        "params": [
+          "sender00",
+          "sender01",
+          1
+        ],
+        "name": "TRANSFER",
+        "module": {
+          "namespace": null,
+          "name": "coin"
+        },
+        "moduleHash": "rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4"
+      }
+    ],
+    "metaData": {
+      "blockHeight": 1543245,
+      "blockTime": 1795988349474066,
+      "prevBlockHash": "5x6TXF-RGIfTzfeWkrhL56SWeSvI7d_gYuZDLPZxubw",
+      "publicMeta": {
+        "chainId": "0",
+        "creationTime": 1795988358,
+        "gasLimit": 5000,
+        "gasPrice": 1e-07,
+        "sender": "sender00",
+        "ttl": 900
+      }
+    },
+    "continuation": null,
+    "txId": 1578601
+  },
+  "crossChainPreflight": {
+    "preflightResult": {
+      "gas": 249,
+      "result": {
+        "status": "success",
+        "data": {
+          "amount": 1,
+          "receiver": "sender00",
+          "source-chain": "0",
+          "receiver-guard": {
+            "pred": "keys-all",
+            "keys": [
+              "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+            ]
+          }
+        }
+      },
+      "reqKey": "6ggMwgazpFu8AnFH0JjGA5C1Cx7h1IsuXkQYMJyHM98",
+      "logs": "AMnYPGFepKQW7tBVf9aZrwaWUx0sOjMtH0cydBTEPk4",
+      "events": [
+        {
+          "params": [
+            "sender00",
+            "sender00",
+            1,
+            "1"
+          ],
+          "name": "TRANSFER_XCHAIN",
+          "module": {
+            "namespace": null,
+            "name": "coin"
+          },
+          "moduleHash": "rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4"
+        },
+        {
+          "params": [
+            "sender00",
+            "",
+            1
+          ],
+          "name": "TRANSFER",
+          "module": {
+            "namespace": null,
+            "name": "coin"
+          },
+          "moduleHash": "rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4"
+        },
+        {
+          "params": [
+            "1",
+            "coin.transfer-crosschain",
+            [
+              "sender00",
+              "sender00",
+              {
+                "pred": "keys-all",
+                "keys": [
+                  "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+                ]
+              },
+              "1",
+              1
+            ]
+          ],
+          "name": "X_YIELD",
+          "module": {
+            "namespace": null,
+            "name": "pact"
+          },
+          "moduleHash": "rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4"
+        },
+        {
+          "params": [
+            "sender00",
+            "NoMiner",
+            2.49e-05
+          ],
+          "name": "TRANSFER",
+          "module": {
+            "namespace": null,
+            "name": "coin"
+          },
+          "moduleHash": "rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4"
+        }
+      ],
+      "metaData": {
+        "blockHeight": 1543245,
+        "blockTime": 1795988349474066,
+        "prevBlockHash": "5x6TXF-RGIfTzfeWkrhL56SWeSvI7d_gYuZDLPZxubw",
+        "publicMeta": {
+          "chainId": "0",
+          "creationTime": 1795988358,
+          "gasLimit": 5000,
+          "gasPrice": 1e-07,
+          "sender": "sender00",
+          "ttl": 900
+        }
+      },
+      "continuation": {
+        "executed": null,
+        "pactId": "6ggMwgazpFu8AnFH0JjGA5C1Cx7h1IsuXkQYMJyHM98",
+        "stepHasRollback": false,
+        "step": 0,
+        "yield": {
+          "data": {
+            "amount": 1,
+            "receiver": "sender00",
+            "source-chain": "0",
+            "receiver-guard": {
+              "pred": "keys-all",
+              "keys": [
+                "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+              ]
+            }
+          },
+          "provenance": {
+            "targetChainId": "1",
+            "moduleHash": "rE7DU8jlQL9x_MPYuniZJf5ICBTAEHAIFQCB4blofP4"
+          },
+          "source": "0"
+        },
+        "continuation": {
+          "args": [
+            "sender00",
+            "sender00",
+            {
+              "pred": "keys-all",
+              "keys": [
+                "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+              ]
+            },
+            "1",
+            1
+          ],
+          "def": "coin.transfer-crosschain"
+        },
+        "stepCount": 2
+      },
+      "txId": 1578602
+    },
+    "preflightWarnings": []
+  }
+}

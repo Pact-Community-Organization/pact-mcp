@@ -124,4 +124,28 @@ describe('chainweb_info', () => {
     mock.patch('info', undefined);
     mock.patch('cut', undefined);
   });
+
+  test('chain ids come back in numeric order whatever order the node lists them', async () => {
+    mock.patch('info', {
+      nodeVersion: 'development',
+      nodeApiVersion: '0.0',
+      nodePackageVersion: '3.2',
+      nodeChains: ['16', '9', '0', '10', '2', '1']
+    });
+    const tool = createInfoTool({ client: makeClient() });
+    const { content } = await tool({});
+    expect(content[0]!.chainIds).toEqual(['0', '1', '2', '9', '10', '16']);
+    mock.patch('info', undefined);
+  });
+
+  test('chainTimestamps is omitted when the node sends no block times', async () => {
+    mock.patch('cut', {
+      hashes: { '0': { height: 10, hash: 'h0' }, '1': { height: 11, hash: 'h1' } }
+    });
+    const tool = createInfoTool({ client: makeClient() });
+    const { content } = await tool({});
+    expect(content[0]!.chainHeights).toEqual({ '0': 10, '1': 11 });
+    expect('chainTimestamps' in content[0]!).toBe(false);
+    mock.patch('cut', undefined);
+  });
 });

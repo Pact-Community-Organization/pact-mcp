@@ -1,0 +1,5 @@
+failing.repl:1:0-1:33:Trace: "Expect: success this passes"
+failing.repl:2:0-2:32:Trace: "FAILURE: this fails expected: 11, received: 10"
+failing.repl:3:0-3:55:Trace: "FAILURE: wrong message: expected error message 'no such text', got 'Arithmetic exception: div by zero'"
+failing.repl:2:0-2:32:FAILURE: this fails expected: 11, received: 10
+failing.repl:3:0-3:55:FAILURE: wrong message: expected error message 'no such text', got 'Arithmetic exception: div by zero'

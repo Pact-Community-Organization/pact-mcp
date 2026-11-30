@@ -1,1 +1,18 @@
-; gas-probe.repl
+;; Gas readings, in each of the forms pact_gas_estimate recognises.
+(env-gasmodel "table")
+(env-gaslimit 150000)
+
+(env-gas 0)
+(map (+ 1) (enumerate 1 100))
+(env-gas)
+
+(env-gas 0)
+(fold (+) 0 (enumerate 1 50))
+(env-gas) ; fold fifty
+
+(env-gas 0)
+(print (format "claim: Gas: {}" [(env-gas)]))
+(print (format "gas-probe: transfer = {}" [(env-gas)]))
+
+;; An integer that is not a gas reading.
+(+ 40 2)

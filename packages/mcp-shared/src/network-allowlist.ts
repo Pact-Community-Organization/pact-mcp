@@ -17,7 +17,16 @@ import { McpToolError } from './errors.js';
 export interface AllowlistedFetchOptions {
   /** Extra exact-match origins merged with the primary allowlist. */
   additionalAllowedOrigins?: string[];
+  /**
+   * Time limit for a request that brings no `signal` of its own
+   * (default 30 000 ms). Without one, a node that accepts the connection and
+   * never answers holds the tool call open for ever.
+   */
+  timeoutMs?: number;
 }
+
+/** Default request time limit. */
+export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 
 /**
  * Create allowlisted fetch wrapper
@@ -70,16 +79,41 @@ export function createAllowlistedFetch(
     }
 
     // Origin approved - proceed with request
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    const signal = init?.signal ?? AbortSignal.timeout(timeoutMs);
     try {
-      return await fetch(input, init);
+      // `redirect: 'error'`: the origin was checked above, and a redirect
+      // would send the request — body included — to an origin that was not.
+      return await fetch(input, { ...(init ?? {}), signal, redirect: 'error' });
     } catch (error) {
+      const name = (error as { name?: string } | null)?.name;
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        throw new McpToolError(
+          'NETWORK_TIMEOUT',
+          `No response from '${origin}' in time (limit ${init?.signal ? 'set by the caller' : `${timeoutMs} ms`}).`,
+          true
+        );
+      }
       throw new McpToolError(
-        'NETWORK_REQUEST_FAILED', 
-        `Network request failed: ${error}`,
+        'NETWORK_REQUEST_FAILED',
+        `Network request to '${origin}' failed: ${describeFetchError(error)}`,
         true // Network errors may be retryable
       );
     }
   };
+}
+
+/**
+ * `fetch` reports every transport failure as "TypeError: fetch failed" and
+ * puts the reason (ECONNREFUSED, ENOTFOUND, a TLS error) on `cause`. The
+ * reason is what tells a stopped devnet from a wrong host name.
+ */
+function describeFetchError(error: unknown): string {
+  const cause = (error as { cause?: { code?: string; message?: string } } | null)?.cause;
+  const base = error instanceof Error ? error.message : String(error);
+  if (cause?.code) return `${base} (${cause.code})`;
+  if (cause?.message) return `${base} (${cause.message})`;
+  return base;
 }
 
 /**

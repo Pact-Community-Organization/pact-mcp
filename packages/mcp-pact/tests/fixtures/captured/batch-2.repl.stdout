@@ -1,0 +1,3 @@
+batch-2.repl:1:0-1:23:Trace: "Expect: success batch2-a"
+batch-2.repl:2:0-2:29:Trace: "Expect: success batch2-b"
+Load successful

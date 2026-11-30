@@ -5,7 +5,9 @@
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { createChainwebClient } from '../../src/client/fetch.js';
 import { createContinuePactTool } from '../../src/tools/continue-pact.js';
+import { createSendTool } from '../../src/tools/send.js';
 import {
+  makeTestKey,
   startMockChainweb,
   type MockHandle
 } from '../fixtures/mock-chainweb.js';
@@ -32,7 +34,7 @@ describe('chainweb_continue_pact', () => {
     });
   }
 
-  test('preflight-only (no sigs) returns unsignedTx + submitted=false', async () => {
+  test('returns the simulated transaction, unsigned', async () => {
     mock.patch('localCont', {
       reqKey: 'rk',
       result: { status: 'success', data: 'step 1 ok' },
@@ -47,35 +49,77 @@ describe('chainweb_continue_pact', () => {
       proof: 'eyJwcm9vZiI6ImJhc2U2NCJ9',
       signerKey: SIGNER_KEY
     });
-    expect(content[0]!.submitted).toBe(false);
     expect(content[0]!.preflight.ok).toBe(true);
     expect(content[0]!.preflight.gasUsed).toBe(8_000);
     expect(content[0]!.unsignedTx).toBeDefined();
     expect(content[0]!.targetChainId).toBe('1');
   });
 
-  test('with sigs: submits and returns requestKey', async () => {
+  // See the same test in deploy-module.test.ts: the mock node verifies
+  // signatures, so this proves the returned command is the one that gets
+  // submitted.
+  test('the returned transaction, once signed, is accepted by chainweb_send', async () => {
+    const key = makeTestKey();
     mock.patch('localCont', {
-      reqKey: 'rk',
       result: { status: 'success', data: 'step 1 ok' },
+      continuation: {
+        pactId: 'pact-id-abc',
+        step: 1,
+        stepCount: 3,
+        stepHasRollback: false,
+        yield: null
+      },
       gas: 8_000
     });
     mock.patch('send', { requestKeys: ['cont-req-key'] });
-    const tool = createContinuePactTool({ client: makeClient() });
-    const { content } = await tool({
+    const client = makeClient();
+    const { content } = await createContinuePactTool({ client })({
       pactId: 'pact-id-abc',
       step: 1,
       targetChainId: '1',
       proof: 'eyJwcm9vZiI6ImJhc2U2NCJ9',
-      signerKey: SIGNER_KEY,
-      sigs: [{ sig: 'a'.repeat(128) }]
+      signerKey: key.publicKey
     });
-    expect(content[0]!.submitted).toBe(true);
-    expect(content[0]!.requestKey).toBe('cont-req-key');
+    expect(content[0]!.preflight.continuation).toEqual({
+      pactId: 'pact-id-abc',
+      step: 1,
+      stepCount: 3,
+      stepHasRollback: false
+    });
+    const unsigned = content[0]!.unsignedTx!;
+    const before = mock.requests.length;
+    const sent = await createSendTool({ client })({
+      chainId: '1',
+      signedTx: { ...unsigned, sigs: [key.sign(unsigned.hash)] }
+    });
+    expect(sent.content[0]!.requestKey).toBe('cont-req-key');
+    const posted = JSON.parse(
+      mock.requests.slice(before).find((r) => /\/send$/.test(r.url))!.body
+    ) as { cmds: Array<{ cmd: string }> };
+    expect(posted.cmds[0]!.cmd).toBe(unsigned.cmd);
     mock.patch('send', undefined);
   });
 
-  test('preflight failure → submitted=false, NO /send', async () => {
+  test('`sigs` is no longer an input: it is ignored, nothing is submitted', async () => {
+    mock.patch('localCont', {
+      result: { status: 'success', data: 'step 1 ok' },
+      gas: 1
+    });
+    const before = mock.requests.length;
+    const { content } = await createContinuePactTool({ client: makeClient() })({
+      pactId: 'pact-id-abc',
+      step: 1,
+      targetChainId: '1',
+      signerKey: SIGNER_KEY,
+      sigs: [{ sig: 'a'.repeat(128) }]
+    });
+    expect(content[0]!.unsignedTx).toBeDefined();
+    expect(
+      mock.requests.slice(before).some((r) => /\/send$/.test(r.url))
+    ).toBe(false);
+  });
+
+  test('preflight failure → no unsignedTx, NO /send', async () => {
     mock.patch('localCont', {
       reqKey: 'rk',
       result: {
@@ -90,11 +134,11 @@ describe('chainweb_continue_pact', () => {
       pactId: 'pact-id-abc',
       step: 1,
       targetChainId: '1',
-      signerKey: SIGNER_KEY,
-      sigs: [{ sig: 'a'.repeat(128) }]
+      signerKey: SIGNER_KEY
     });
-    expect(content[0]!.submitted).toBe(false);
+    expect(content[0]!.unsignedTx).toBeUndefined();
     expect(content[0]!.preflight.ok).toBe(false);
+    expect(content[0]!.preflight.error).toContain('step already executed');
     const after = mock.requests.slice(before);
     expect(after.some((r) => /\/send$/.test(r.url))).toBe(false);
   });

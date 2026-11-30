@@ -1,1 +1,2 @@
-; gas-no-probe.repl
+;; Loads and passes, but takes no gas reading.
+(expect "no gas readings here" 3 (+ 1 2))

@@ -19,7 +19,8 @@ import {
   resolveLockfilePath,
   McpToolError,
   ErrorCodes,
-  type AuditLogger
+  type AuditLogger,
+  hashInput
 } from '@pact-community/mcp-shared';
 
 import {
@@ -411,16 +412,8 @@ async function wrap(
 }
 
 function hashArgs(args: unknown): string {
-  try {
-    return (
-      'args:' +
-      Buffer.from(JSON.stringify(args ?? null))
-        .toString('base64')
-        .slice(0, 32)
-    );
-  } catch {
-    return 'args:unhashable';
-  }
+  // SHA-256 of the arguments: the audit log never holds any part of them.
+  return hashInput(args);
 }
 
 function errorCode(error: unknown): string | number {

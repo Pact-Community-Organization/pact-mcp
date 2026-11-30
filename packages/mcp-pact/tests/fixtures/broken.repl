@@ -1,4 +1,4 @@
-(begin-tx)
-(expect "1 + 1 = 2" 2 (+ 1 1))
-(expect "2 + 2 = 4" 4 (+ 2 2))
-(commit-tx)
+;; The interpreter stops at the second form: + takes two arguments.
+(expect "runs before the error" 2 (+ 1 1))
+(+ 1 2 3)
+(expect "never reached" 4 (+ 2 2))
