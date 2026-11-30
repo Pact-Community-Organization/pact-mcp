@@ -103,7 +103,8 @@ named `error`: that key is only ever the refusal object above.
 
 ### `pact_gas_estimate`
 
-A reading is a top-level `(env-gas)`:
+A reading is the value of an `(env-gas)` call, taken at the top level or
+printed:
 
 ```pact
 (env-gasmodel "table")
@@ -112,6 +113,10 @@ A reading is a top-level `(env-gas)`:
 (env-gas 0)                         ; reset
 (coin.transfer "alice" "bob" 1.0)   ; the call being measured
 (env-gas)                           ; the reading
+
+(env-gas 0)
+(coin.transfer "alice" "bob" 1.0)
+(print (format "GAS transfer: {} of {}" [(env-gas) 150000]))
 ```
 
 ```jsonc
@@ -124,9 +129,11 @@ A reading is a top-level `(env-gas)`:
   "exitCode": 0,
   "measurements": [
     { "label": "(coin.transfer \"alice\" \"bob\" 1.0)", "gas": 712,
-      "file": "tests/gas.repl", "line": 6 }
+      "file": "tests/gas.repl", "line": 6 },
+    { "label": "transfer", "gas": 712,
+      "file": "tests/gas.repl", "line": 10 }
   ],
-  "maxGas": 712, "totalGas": 712,
+  "maxGas": 712, "totalGas": 1424,
   "gasLimit": 150000, "overLimit": false,
   "truncated": false, "durationMs": 95
 }
@@ -134,28 +141,39 @@ A reading is a top-level `(env-gas)`:
 
 - A reading is labelled with the code line before it, or with a comment
   written after it: `(env-gas) ; transfer`.
-- Printed readings are recognised too. The printed text (at most 240
-  characters) has to name `gas` and end in a whole number that is either
-  introduced by `:` or `=`, or stands right after the word. The rest of
-  the line is the label:
-  `(print (format "GAS transfer: {}" [(env-gas)]))`,
-  `(print (format "transfer gas {}" [(env-gas)]))`,
-  `(print (format "gas: transfer = {}" [(env-gas)]))`.
-  The number may be followed by the budget it is held to — `of N`,
-  `out of N` or `/ N`, so `"DRAW GAS: 4175 of 150000"` reads 4175 — or be a
-  list (`"GAS per claim: [812, 1904]"` is two readings).
-- A number that merely comes last is not a reading
-  (`"gas: 32, limit 150000"`, `"batch gas, round 1 of 10"`), and neither is
-  a setting (`"gas limit: 150000"`, `gas price`, `gas budget`, `gas model`).
-- `measurements` lists at most 500 readings. When a file takes more, the
-  result carries `measurementsTruncated` and `measurementCount`; `maxGas`,
-  `totalGas` and `overLimit` always cover every reading found.
+- **Printed readings are read from the source, not from the wording.**
+  pact reports where a printed line came from. When the source there is
+  `(print (format "<template>" [<arguments>]))`, each `{}` on the line is
+  traced to its expression:
+  - a `{}` whose expression is `(env-gas)` — or a name the enclosing `let`
+    binds to it, as in
+    `(let ((g (env-gas))) (print (format "GAS claim: {}" [g])))` — is a
+    reading. Any other number on the line is not: in
+    `"gas: 412, limit: 150000"`, `"gas 412, step 2"` or
+    `"GAS claim: 412 / 150000"` the reading is 412 because of where it
+    came from. The rest of the line, without the word `gas`, is the label.
+  - Failing that, a template that names `gas` and has exactly one `{}`,
+    filled by something the file computed — a difference of two readings,
+    a list of them, a value passed through `env-data` — is reported with
+    `"derived": true`. The tool cannot check what such a number measures:
+    `(print (format "gas remaining: {}" [(- 150000 (env-gas))]))` is
+    reported too. A list is one reading per element.
+  - Anything else that mentions gas — a plain string, a constant such as
+    `(format "gas limit: {}" [150000])`, a template with several computed
+    values — is never turned into a number. The first 20 such lines are
+    returned as text in `otherGasLines` (`otherGasLineCount` when there
+    are more), for you to read.
+- `maxGas`, `totalGas` and `overLimit` cover every reading found, derived
+  ones included. `measurements` lists at most 500; when a file takes more,
+  the result carries `measurementsTruncated` and `measurementCount`.
 - A reading that is only compared —
   `(expect "under budget" true (< (env-gas) 5000))` — is checked by the file
   but never printed, so it is not reported. Print it as well to see it.
-- An integer is treated as a reading only when the form that produced it is
-  `(env-gas)`; other integer results are ignored. A printed reading is
-  whatever the file printed.
+- At the top level, an integer is a reading only when the form that
+  produced it is `(env-gas)`; other integer results are ignored.
+- A print is read when it is at most 4,000 characters of source and its
+  line at most 500 characters; a template using an escape other than `\"`
+  or `\\` is not read.
 - The scan and the gas parser are linear in the size of their input.
 - Readings in a file loaded by the one you name are found, with their file.
 - Without `(env-gasmodel "table")` every reading is 0, and the result says

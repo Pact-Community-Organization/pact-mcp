@@ -17,19 +17,23 @@ chainweb-node 3.2.1 devnet. What follows is what that found.
 The packed 0.4.0 was installed in a clean directory and run over 113 real
 `.repl` suites and 72 real modules. This is what came out of that.
 - `pact_gas_estimate` found **no readings in any real gas suite**. The two
-  printed shapes it knew were its own; suites print `"GAS claim: 412"`,
-  `"claim gas 412"`, `"gas: claim = 412"`, `"DRAW GAS: 4175 of 150000"`,
-  `"GAS per claim: [812, 1904]"`. A printed reading is now a short line that
-  names `gas` and ends in a whole number (or a list) introduced by `:` or
-  `=`, or standing right after the word; a budget may follow it. A number
-  that merely comes last (`"gas: 32, limit 150000"`) and a setting
-  (`"gas limit: 150000"`) are not readings. A reading that is only compared
-  and never printed cannot be reported; when a file yields no reading at
-  all, the warning says why that may be.
+  printed shapes it knew were its own; suites print
+  `(print (format "GAS claim: {}" [(env-gas)]))`, bind the reading in a
+  `let` first, add the budget (`"…: {} of 150000"`), or print a list. A
+  printed reading is now read from the source: pact reports where a
+  printed line came from, and a `{}` whose expression is `(env-gas)` — or
+  a name the enclosing `let` binds to it — is the reading, wherever it
+  stands on the line. A single computed value on a line the file labels
+  `gas` is reported as `derived`. Any other line that mentions gas is
+  returned as text in `otherGasLines` and never turned into a number.
+  (Two wording-based rules were tried first and dropped: both could take a
+  limit or a step counter for the reading.)
 - `pact_gas_estimate` lists at most 500 readings (`measurementsTruncated`,
   `measurementCount`); the maximum, the sum and `overLimit` cover all of
   them. A file printing several hundred thousand readings made the tool
   fail with a stack overflow.
+- A reading that is only compared and never printed cannot be reported;
+  when a file yields no reading at all, the warning says so.
 - The interpreter error of a file that failed to load was returned as
   `error`, the same key as the refusal object `{ error: { code, … } }`. A
   caller checking for `error` could not tell a refused call from a suite

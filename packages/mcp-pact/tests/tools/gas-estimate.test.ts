@@ -56,80 +56,81 @@ describe('pact_gas_estimate', () => {
     expect(p.warning).toBeUndefined();
   });
 
-  // The wording real suites use. Before, only two fixed shapes were read
-  // and a suite printing "GAS claim: 412" reported no readings at all.
-  test('reads a printed line that names gas and ends in the number', async () => {
-    const p = await run('gas-print.repl');
-    expect(p.measurements).toEqual([
-      { label: 'claim', gas: 32, file: 'gas-print.repl', line: 8 },
-      {
-        label: 'transfer, 24 recipients (the cap)',
-        gas: 35,
-        file: 'gas-print.repl',
-        line: 9
-      },
-      { label: 'buy', gas: 40, file: 'gas-print.repl', line: 10 },
-      {
-        label: 'S6 transfer to a long account',
-        gas: 43,
-        file: 'gas-print.repl',
-        line: 11
-      },
-      {
-        label: 'S3 transfer alice => true',
-        gas: 48,
-        file: 'gas-print.repl',
-        line: 12
-      },
-      { gas: 53, file: 'gas-print.repl', line: 13 },
-      // the reading, then the budget it is held to: the budget is not one
-      {
-        label: 'WORST-CASE DRAW (10 winners)',
-        gas: 55,
-        file: 'gas-print.repl',
-        line: 14
-      },
-      // a list of readings is one reading each
-      {
-        label: 'per claim, two boards [1 of 2]',
-        gas: 63,
-        file: 'gas-print.repl',
-        line: 15
-      },
-      {
-        label: 'per claim, two boards [2 of 2]',
-        gas: 63,
-        file: 'gas-print.repl',
-        line: 15
-      }
-    ]);
-    expect(p.warning).toBeUndefined();
-  });
+  // The wording real suites use. A printed number is a reading because the
+  // source says its expression is (env-gas), never because of the wording.
+  describe('printed readings (gas-print.repl, recorded from pact)', () => {
+    const at = (line: number) => ({ file: 'gas-print.repl', line });
 
-  // The same fixture prints "gas price 0.5", "round 7", "gasoline 7" and
-  // "gas limit raised": a decimal, no mention of gas, another word, no number.
-  test('a printed line is not a reading without both the word and a whole number', async () => {
-    const budgets = (await run('gas-print.repl')).measurements.map((m) => m.gas);
-    expect(budgets).not.toContain(150_000);
-    const p = await run('gas-print.repl');
-    expect(p.measurements).toHaveLength(9);
-    expect(p.measurements.map((m) => m.gas)).not.toContain(7);
-    expect(p.measurements.map((m) => m.gas)).not.toContain(5);
-  });
+    test('every (env-gas) value printed with format, labelled', async () => {
+      const p = await run('gas-print.repl');
+      expect(p.measurements.filter((m) => !m.derived)).toEqual([
+        { label: 'claim', gas: 32, ...at(8) },
+        { label: 'transfer, 24 recipients (the cap)', gas: 35, ...at(9) },
+        { label: 'buy', gas: 40, ...at(10) },
+        { label: 'S6 transfer to a long account', gas: 43, ...at(11) },
+        // two values on the line: the one whose expression is (env-gas)
+        { label: 'S3 transfer alice => true', gas: 48, ...at(12) },
+        { gas: 53, ...at(13) },
+        // no mention of gas at all: still the value of (env-gas)
+        { label: 'its evaluation alone', gas: 55, ...at(14) },
+        // a budget, a limit, a step and a chain id on the same line
+        { label: 'WORST-CASE DRAW (10 winners)', gas: 59, ...at(17) },
+        { label: 'claim', gas: 66, ...at(18) },
+        { gas: 71, ...at(19) },
+        { gas: 76, ...at(20) },
+        { label: 'step 1 of 10', gas: 81, ...at(21) },
+        // bound to (env-gas) by the enclosing let, with and without a type
+        { label: 'LET', gas: 88, ...at(25) },
+        { label: 'typed binding', gas: 92, ...at(29) },
+        // spread over three lines; an escaped quote in the template
+        { label: 'multi a line', gas: 104, ...at(36) },
+        { label: 'the "quoted"', gas: 107, ...at(39) }
+      ]);
+    });
 
-  test('a long printed line is skipped, and quickly', async () => {
-    const long = 'gas '.repeat(40_000) + ': 9';
-    mockSpawn.mockResolvedValueOnce({
-      stdout: `gas-print.repl:7:0-7:44:Print: "${long}"\nLoad successful\n`,
-      stderr: '',
-      exitCode: 0,
-      timedOut: false,
-      outputLimitHit: false
-    } as never);
-    const started = Date.now();
-    const p = (await tool({ file: 'gas-print.repl' })).content[0]!;
-    expect(p.measurements).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(1_000);
+    // The numbers the earlier, wording-based rule reported for these lines.
+    test('a budget, a limit, a step or a chain id is never the reading', async () => {
+      const gas = (await run('gas-print.repl')).measurements.map((m) => m.gas);
+      for (const not of [150_000, 2, 10, 1, 0, 9, 5]) expect(gas).not.toContain(not);
+    });
+
+    test('one computed value on a line labelled gas is reported as derived', async () => {
+      const p = await run('gas-print.repl');
+      expect(p.measurements.filter((m) => m.derived)).toEqual([
+        { label: 'doubled', gas: 184, ...at(30), derived: true },
+        { label: 'per claim, two boards [1 of 2]', gas: 111, ...at(42), derived: true },
+        { label: 'per claim, two boards [2 of 2]', gas: 111, ...at(42), derived: true },
+        { label: 'remaining', gas: 149_882, ...at(43), derived: true },
+        { label: 'via data', gas: 122, ...at(45), derived: true }
+      ]);
+    });
+
+    // A shadowed name, a constant, two computed values, a plain string:
+    // nothing ties a number on these lines to (env-gas). They are handed
+    // over as text, and "round 7" / "gasoline 7" not at all.
+    test('lines that mention gas without a traceable reading are passed through as text', async () => {
+      const p = await run('gas-print.repl');
+      expect(p.otherGasLines).toEqual([
+        { ...at(33), text: 'shadowed gas 5 of 9' },
+        { ...at(48), text: 'gas limit: 150000' },
+        { ...at(49), text: 'gas price 0.5' },
+        { ...at(50), text: 'gas before 2 after 4' },
+        { ...at(51), text: 'batch gas, round 1 of 10' }
+      ]);
+      expect(p.otherGasLineCount).toBeUndefined();
+      expect(p.measurementsTruncated).toBeUndefined();
+      expect(p.measurementCount).toBeUndefined();
+      expect(p.warning).toBeUndefined();
+    });
+
+    test('the maximum, the sum and overLimit cover derived readings too', async () => {
+      const p = await run('gas-print.repl', { gasLimit: 100_000 });
+      expect(p.maxGas).toBe(149_882);
+      expect(p.overLimit).toBe(true);
+      expect(p.measurements.filter((m) => m.overLimit)).toEqual([
+        { label: 'remaining', gas: 149_882, ...at(43), derived: true, overLimit: true }
+      ]);
+    });
   });
 
   // The fixture also evaluates (fold ...) to 1275 and (+ 40 2) to 42. An
@@ -227,101 +228,65 @@ describe('pact_gas_estimate', () => {
     expect(p.truncated).toBe(true);
   });
 
-  describe('printed readings', () => {
-    const printed = async (text: string) => {
-      mockSpawn.mockResolvedValueOnce({
-        stdout: `gas-no-probe.repl:0:0-0:9:Print: ${text}\nLoad successful\n`,
-        stderr: '',
-        exitCode: 0
-      });
-      return (await tool({ file: 'gas-no-probe.repl' })).content[0]!.measurements;
+  // What pact prints is fed in by hand here, at positions taken from the
+  // recording, to reach cases a real run cannot produce cheaply.
+  describe('printed lines pact did not produce', () => {
+    const stdout = recorded('gas-print.repl').stdout;
+    /** The `file:L:C-L:C:Print: ` prefix of the recorded line that starts so. */
+    const positionOf = (startsWith: string): string => {
+      const line = stdout
+        .split('\n')
+        .find((l) => l.includes(`:Print: "${startsWith}`));
+      if (!line) throw new Error(`no recorded print starts with ${startsWith}`);
+      return line.slice(0, line.indexOf(':Print: ') + ':Print: '.length);
     };
-
-    test.each([
-      ['"transfer: Gas: 500"', { label: 'transfer', gas: 500 }],
-      ['"transfer : gas: 7"', { label: 'transfer', gas: 7 }],
-      ['"Gas: 700"', { gas: 700 }],
-      ['"gas-probe: claim = 900"', { label: 'claim', gas: 900 }],
-      ['"gas-probe claim two=12"', { label: 'claim two', gas: 12 }],
-      ['"GAS claim: 412"', { label: 'claim', gas: 412 }],
-      ['"claim gas 412"', { label: 'claim', gas: 412 }],
-      ['"gas: buy = 412"', { label: 'buy', gas: 412 }],
-      ['"gas station refill gas: 9"', { label: 'gas station refill', gas: 9 }],
-      ['"gas => 412"', { gas: 412 }],
-      // the budget a reading is held to is not the reading
-      ['"GAS claim: 32 / 150000"', { label: 'claim', gas: 32 }],
-      ['"GAS claim: 32 out of 150000"', { label: 'claim', gas: 32 }],
-      // taking the word out must not leave broken brackets behind
-      ['"transfer (gas): 412"', { label: 'transfer', gas: 412 }],
-      ['"claim (gas used): 412"', { label: 'claim (used)', gas: 412 }],
-      ['"transfer [gas]: 412"', { label: 'transfer', gas: 412 }],
-      ['"DRAW GAS (10 winners): 4175 of 150000"', { label: 'DRAW (10 winners)', gas: 4175 }],
-      // A reading with nothing to call it is still a reading.
-      ['"gas-probe: = 5"', { gas: 5 }],
-      ['": Gas: 5"', { gas: 5 }]
-    ])('%s', async (text, expected) => {
-      expect(await printed(text)).toEqual([
-        { ...expected, file: 'gas-no-probe.repl', line: 1 }
-      ]);
-    });
-
-    test.each([
-      '"Gas: abc"',
-      '"total 42"',
-      '"total 42 of 150000"',
-      // A number that merely comes last: a limit, a counter, a comparison.
-      '"no gas here 12"',
-      '"gas: 32, limit 150000"',
-      '"gas claim 412 budget 150000"',
-      '"gas 412 < 150000"',
-      '"batch gas, round 1 of 10"',
-      // The word names a setting, not a reading.
-      '"gas limit: 150000"',
-      '"gas price 1"',
-      '"GAS budget = 150000"',
-      '"gas model: 2"',
-      '"gas. 412"',
-      '"gas ;comment 5"',
-      '"gas412"',
-      '"readings: [1, 2]"',
-      '"gas: [1, x]"',
-      '"gas: [1.5, 2]"',
-      '"gas: []"',
-      '"gas ] 5]"',
-      '"gas price 0.5"',
-      '"gas used v2"',
-      '"gasoline 7"',
-      '"biogas 7"',
-      '"gas -5"',
-      '"gas 99999999999999999999"'
-    ])('%s is not a reading', async (text) => {
-      expect(await printed(text)).toEqual([]);
-    });
-
-    // What a file prints is its own to choose. A pattern with two lazy gaps
-    // took seconds on one such line, after the child had exited, where no
-    // timeout applies.
-    // 240 characters of printed text, not counting the quotes pact adds.
-    test('reads a line of exactly 240 characters and skips one of 241', async () => {
-      const tail = ' gas: 7';
-      const at = (n: number) => `"${'x'.repeat(n - tail.length)}${tail}"`;
-      expect(await printed(at(240))).toHaveLength(1);
-      expect(await printed(at(241))).toEqual([]);
-    });
-
-    // A file can print as many readings as it likes. The list is capped;
-    // the maximum, the sum and overLimit still cover all of them. Before,
-    // the maximum was taken with a spread and 330,000 readings threw.
-    test('a flood of readings is capped, not a crash', async () => {
-      const at = 'gas-no-probe.repl:0:0-0:9:Print: ';
-      const sixty = `${at}"gas: [${Array(60).fill(1).join(', ')}]"`;
-      const lines = [...Array(3_999).fill(sixty), `${at}"gas: 160000"`];
+    const claim = positionOf('GAS claim: 32');
+    const list = positionOf('GAS per claim');
+    const plain = positionOf('batch gas');
+    const feed = async (lines: string[]) => {
       mockSpawn.mockResolvedValueOnce({
         stdout: lines.join('\n') + '\nLoad successful\n',
         stderr: '',
         exitCode: 0
       } as never);
-      const p = (await tool({ file: 'gas-no-probe.repl' })).content[0]!;
+      return (await tool({ file: 'gas-print.repl' })).content[0]!;
+    };
+
+    test('text that is not the template at that position filled in is not a reading', async () => {
+      const p = await feed([
+        `${claim}"GAS claim: 12 extra"`,
+        `${claim}"gas: 5"`,
+        `${claim}"GAS claim: -5"`,
+        `${claim}"GAS claim: 1.5"`,
+        `${claim}"GAS claim: 99999999999999999999"`,
+        `${claim}"GAS claim: 1,234"`,
+        `${claim}"unrelated 7"`
+      ]);
+      expect(p.measurements).toEqual([]);
+      // six mention gas; "unrelated 7" does not
+      expect(p.otherGasLines).toHaveLength(6);
+    });
+
+    test('a position that is not a print form yields nothing', async () => {
+      const p = await feed([
+        'gas-print.repl:2:0-2:22:Print: "GAS claim: 5"',
+        'gas-print.repl:9999:0-9999:5:Print: "GAS claim: 5"',
+        'gas-print.repl:7:3-7:9:Print: "GAS claim: 5"',
+        '../../../../etc/hostname:0:0-0:9:Print: "GAS claim: 5"'
+      ]);
+      expect(p.measurements).toEqual([]);
+      expect(p.otherGasLines).toHaveLength(4);
+    });
+
+    // A file can print as many readings as it likes. The lists are capped;
+    // the maximum, the sum and overLimit still cover every reading. Before,
+    // the maximum was taken with a spread and 330,000 readings threw.
+    test('a flood of readings is capped, not a crash', async () => {
+      const sixty = `${list}"GAS per claim, two boards: [${Array(60).fill(1).join(', ')}]"`;
+      const p = await feed([
+        ...Array<string>(3_999).fill(sixty),
+        `${claim}"GAS claim: 160000"`
+      ]);
       expect(p.measurements).toHaveLength(500);
       expect(p.measurementsTruncated).toBe(true);
       expect(p.measurementCount).toBe(239_941);
@@ -331,25 +296,33 @@ describe('pact_gas_estimate', () => {
       expect(p.totalGas).toBe(239_940 + 160_000);
     });
 
-    test('a result that lists every reading does not say it was cut', async () => {
-      const p = await run('gas-print.repl');
-      expect(p.measurementsTruncated).toBeUndefined();
-      expect(p.measurementCount).toBeUndefined();
+    test('lines passed through as text are capped at 20, with the count', async () => {
+      const p = await feed(Array<string>(50).fill(`${plain}"batch gas, round 1 of 10"`));
+      expect(p.otherGasLines).toHaveLength(20);
+      expect(p.otherGasLineCount).toBe(50);
+      expect(p.measurements).toEqual([]);
+      expect(p.warning).toMatch(/otherGasLines/);
     });
 
-    test('a printed list is one reading per element', async () => {
-      expect(await printed('"GAS per claim: [812, 1904, 7]"')).toEqual([
-        { label: 'per claim [1 of 3]', gas: 812, file: 'gas-no-probe.repl', line: 1 },
-        { label: 'per claim [2 of 3]', gas: 1904, file: 'gas-no-probe.repl', line: 1 },
-        { label: 'per claim [3 of 3]', gas: 7, file: 'gas-no-probe.repl', line: 1 }
-      ]);
-    });
-
-    test('a very long printed line is skipped, quickly', async () => {
+    // What a file prints is its own to choose, and this runs after pact has
+    // exited, where no timeout applies: every step has to be linear.
+    test('long and repetitive lines cost little', async () => {
       const started = Date.now();
-      expect(await printed(`"gas-probe:${' '.repeat(200_000)}b"`)).toEqual([]);
-      expect(await printed(`"a${' '.repeat(200_000)}b: Gas: 5"`)).toEqual([]);
-      expect(Date.now() - started).toBeLessThan(1_000);
+      const wide = [
+        `"GAS claim: ${'9'.repeat(200_000)}"`,
+        `"gas${' '.repeat(200_000)}5"`,
+        `"GAS claim:${' '.repeat(480)}5"`,
+        `"GAS claim: ${':'.repeat(480)}"`,
+        `"GAS claim: ${'(('.repeat(240)}"`
+      ];
+      const p = await feed([
+        ...wide.map((t) => claim + t),
+        ...Array<string>(100_000).fill(`${claim}"a${' '.repeat(238)}b"`),
+        ...Array<string>(100_000).fill(`${claim}"GAS claim:${' '.repeat(200)}7"`)
+      ]);
+      expect(p.measurements).toEqual([]);
+      expect(p.otherGasLines!.every((l) => l.text.length <= 500)).toBe(true);
+      expect(Date.now() - started).toBeLessThan(5_000);
     });
   });
 });

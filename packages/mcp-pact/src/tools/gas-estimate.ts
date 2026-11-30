@@ -20,11 +20,15 @@
  *              line before it — what it measured — or with a comment
  *              written after the `(env-gas)`.
  *
- *              Printed readings are recognised too — a printed line that
- *              names gas and ends in the number (or a list of them):
- *                (print (format "GAS transfer: {}" [(env-gas)]))
- *                (print (format "transfer: Gas: {}" [(env-gas)]))
- *                (print (format "gas-probe: transfer = {}" [(env-gas)]))
+ *              Printed readings are recognised too. pact reports where
+ *              a printed line came from, and the source there says what
+ *              each number on it is:
+ *
+ *                (print (format "GAS transfer: {} of {}" [(env-gas) 150000]))
+ *
+ *              prints "GAS transfer: 712 of 150000", and the reading is
+ *              712 because the first `{}` is `(env-gas)` — not because of
+ *              how the line is worded. See `fromPrint`.
  */
 
 import fs from 'node:fs';
@@ -36,6 +40,13 @@ import {
   type ReplRunnerConfig
 } from '../repl/run.js';
 import type { TraceEntry } from '../repl/trace.js';
+import {
+  locateValues,
+  parsePrintFormat,
+  MAX_PRINT_FORM,
+  type PrintFormat
+} from '../repl/print-form.js';
+import { maskNonCode } from '../analysis/mask.js';
 import { capText, MAX_REPL_TIMEOUT_MS } from './repl-run.js';
 
 export const GasEstimateInputShape = {
@@ -75,6 +86,20 @@ export interface GasMeasurement {
   line?: number;
   /** True when the reading is above `gasLimit`. */
   overLimit?: boolean;
+  /**
+   * The number is one the file computed and printed on a line it labels
+   * gas, not the value of an `(env-gas)` call: what it measures is the
+   * file's word.
+   */
+  derived?: true;
+}
+
+/** A printed line that mentions gas and holds no reading the tool can vouch for. */
+export interface OtherGasLine {
+  file: string;
+  /** 1-based line of the print. */
+  line: number;
+  text: string;
 }
 
 export interface GasEstimateResult {
@@ -93,6 +118,14 @@ export interface GasEstimateResult {
   gasLimit: number;
   /** True when any reading is above `gasLimit`. */
   overLimit: boolean;
+  /**
+   * Printed lines that mention gas but whose number could not be tied to
+   * an `(env-gas)` in the source — the first 20. They are not readings and
+   * count towards nothing above; read them as text.
+   */
+  otherGasLines?: OtherGasLine[];
+  /** How many such lines there were, when more than are listed. */
+  otherGasLineCount?: number;
   warning?: string;
   /** Interpreter error, when the file did not load. */
   interpreterError?: string;
@@ -117,20 +150,37 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
     );
 
     const source = createSourceReader(target.cwd);
-    // What a file prints is its own to choose, so the list is capped; the
-    // maximum, the sum and overLimit still cover every reading found.
+    // What a file prints is its own to choose, so the lists are capped;
+    // the maximum, the sum and overLimit still cover every reading found.
+    const printed = createPrintReader(source);
     const measurements: GasMeasurement[] = [];
+    const otherGasLines: OtherGasLine[] = [];
     let found = 0;
+    let others = 0;
     let maxGas = 0;
     let totalGas = 0;
     let overLimit = false;
     for (const entry of outcome.entries) {
-      const readings =
-        entry.kind === 'Print'
-          ? fromPrint(entry)
-          : entry.kind === 'Trace'
-            ? [fromEnvGas(entry, source)]
-            : [];
+      let readings: Array<GasMeasurement | null>;
+      if (entry.kind === 'Print') {
+        const read = printed(entry, measurements.length < MAX_MEASUREMENTS);
+        if (read === 'other') {
+          others++;
+          if (otherGasLines.length < MAX_OTHER_LINES) {
+            otherGasLines.push({
+              file: entry.file,
+              line: entry.line,
+              text: printedText(entry).slice(0, MAX_PRINTED)
+            });
+          }
+          continue;
+        }
+        readings = read;
+      } else if (entry.kind === 'Trace') {
+        readings = [fromEnvGas(entry, source)];
+      } else {
+        continue;
+      }
       for (const m of readings) {
         if (!m) continue;
         found++;
@@ -157,10 +207,17 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
       result.measurementsTruncated = true;
       result.measurementCount = found;
     }
+    if (others > 0) {
+      result.otherGasLines = otherGasLines;
+      if (others > otherGasLines.length) result.otherGasLineCount = others;
+    }
     if (outcome.error) result.interpreterError = capText(outcome.error);
     if (found === 0) {
       result.warning =
-        'No gas readings found. Take one after the call to measure, either as a top-level (env-gas) or printed: (env-gasmodel "table") (env-gaslimit 150000) (env-gas 0) <call> (print (format "GAS <label>: {}" [(env-gas)])). A reading that is only compared, as in (expect "…" true (< (env-gas) 5000)), is checked by the file but not printed, so it cannot be reported.';
+        'No gas readings found. A reading is the value of an (env-gas) call: at the top level, or printed with (print (format "GAS <label>: {}" [(env-gas)])) after (env-gasmodel "table") (env-gaslimit 150000) (env-gas 0) <call>. A reading that is only compared, as in (expect "…" true (< (env-gas) 5000)), is never printed and cannot be reported.' +
+        (others > 0
+          ? ' otherGasLines lists printed lines that mention gas but could not be tied to an (env-gas).'
+          : '');
     } else {
       result.maxGas = maxGas;
       result.totalGas = totalGas;
@@ -222,17 +279,23 @@ function precedingCode(lines: string[], index: number): string | undefined {
   return undefined;
 }
 
-/** Longest text examined for a label or a printed reading. */
+/** Longest text examined for a label after a top-level reading. */
 const MAX_LABEL_SOURCE = 240;
+
+/** Longest printed line examined, and the most of one passed through. */
+const MAX_PRINTED = 500;
 
 /** Most readings listed in one result. */
 export const MAX_MEASUREMENTS = 500;
 
-/** `gas` as a word of its own (or `gas-probe`), in any case. */
-const GAS_WORD = /\bgas(?:-probe)?(?![A-Za-z0-9_-])/gi;
+/** Most printed lines passed through as text. */
+export const MAX_OTHER_LINES = 20;
 
-/** `gas limit`, `gas price`, …: the word names a setting, not a reading. */
-const SETTING_AFTER_GAS = /^\s+(?:limit|price|budget|model)\b/i;
+/** `gas` as a word of its own (or `gas-probe`), in any case. */
+const GAS_WORD = /\bgas(?:-probe)?(?![A-Za-z0-9_-])/i;
+const GAS_WORDS = /\bgas(?:-probe)?(?![A-Za-z0-9_-])/gi;
+
+const ENV_GAS = /^\(\s*env-gas\s*\)$/;
 
 /** The text of a `; comment` following the reading on its line, if any. */
 function trailingComment(rest: string): string | undefined {
@@ -242,102 +305,267 @@ function trailingComment(rest: string): string | undefined {
   return label.length > 0 ? label : undefined;
 }
 
-/**
- * Printed readings. Suites word these freely —
- *
- *   "GAS claim: 412"        "claim: Gas: 412"     "gas: transfer = 412"
- *   "transfer to a long account gas 412"          "gas-probe: transfer = 412"
- *   "WORST-CASE DRAW GAS (10 winners): 4175 of 150000"
- *   "GAS per claim, two boards: [812, 1904]"
- *
- * — so the rule is what they share. The line names `gas`, and it ends in a
- * whole number (or a list of them) that is either introduced by `:` or `=`
- * or stands right after the word. A budget may follow the number, as
- * `of N`, `out of N` or `/ N`. The rest of the line is the label.
- *
- * A number that merely comes last is not enough: "gas: 32, limit 150000"
- * and "batch gas, round 1 of 10" end in a limit and a counter. Neither is
- * `gas limit: 150000`, where the word names a setting.
- *
- * pact prints a string with its quotes. Parsed by position, not by a
- * backtracking pattern, and only for short lines: what a file prints is
- * its own to choose, and a pattern with two lazy gaps took seconds on a
- * single long line.
- */
-function fromPrint(entry: TraceEntry): GasMeasurement[] {
-  let text = entry.text.trim();
-  if (text.length > MAX_LABEL_SOURCE + 2) return [];
-  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
-    text = text.slice(1, -1).trim();
-  }
-  if (text.length > MAX_LABEL_SOURCE) return [];
-
-  let head: string;
-  let values: number[];
-  if (text.endsWith(']')) {
-    // A list of readings: "...: [812, 1904]"
-    const open = text.lastIndexOf('[');
-    if (open < 0) return [];
-    values = [];
-    for (const item of text.slice(open + 1, -1).split(',')) {
-      const t = item.trim();
-      if (!/^\d+$/.test(t)) return [];
-      values.push(Number.parseInt(t, 10));
-    }
-    head = text.slice(0, open);
-  } else {
-    // "... 4175 of 150000": the reading, then the budget it is held to.
-    const budget = /(?:\s+(?:out\s+of|of)\s+|\s*\/\s*)\d+$/.exec(text);
-    const body = budget ? text.slice(0, budget.index) : text;
-    const digits = /\d+$/.exec(body);
-    if (!digits) return [];
-    values = [Number.parseInt(digits[0], 10)];
-    head = body.slice(0, digits.index);
-  }
-  if (values.some((v) => !Number.isSafeInteger(v))) return [];
-
-  const words = [...head.matchAll(GAS_WORD)];
-  if (words.length === 0) return [];
-  const after = (w: RegExpMatchArray) => head.slice(w.index! + w[0].length);
-  if (words.some((w) => SETTING_AFTER_GAS.test(after(w)))) return [];
-
-  // What the number is attached to: the word itself ("claim gas 412",
-  // "gas: 412"), or a `:` / `=` that introduces it ("GAS claim: 412").
-  const last = words[words.length - 1]!;
-  const isUnit = /^[\s:=>]+$/.test(after(last));
-  const introduced = /[:=]>?\s*$/.test(head);
-  if (!isUnit && !introduced) return [];
-
-  // The label is the line without the word: the unit when the word is one,
-  // otherwise a leading "GAS …" that names the line, otherwise the last.
-  const word = isUnit ? last : words[0]!.index === 0 ? words[0]! : last;
-  const label = tidyLabel(
-    head.slice(0, word.index) + ' ' + head.slice(word.index! + word[0].length)
-  );
-
-  return values.map((gas, i) => {
-    const name =
-      values.length === 1
-        ? label
-        : `${label ? label + ' ' : ''}[${i + 1} of ${values.length}]`;
-    return {
-      ...(name ? { label: name } : {}),
-      gas,
-      file: entry.file,
-      line: entry.line
-    };
-  });
+/** What pact printed, without the quotes it puts around a string. */
+function printedText(entry: TraceEntry): string {
+  const text = entry.text;
+  return text.length >= 2 && text.startsWith('"') && text.endsWith('"')
+    ? text.slice(1, -1)
+    : text;
 }
 
-/** What is left of a printed line once the word is taken out, made readable. */
-function tidyLabel(raw: string): string | undefined {
-  const label = raw
+type PrintReader = (
+  entry: TraceEntry,
+  wantLabel: boolean
+) => GasMeasurement[] | 'other';
+
+/**
+ * Printed readings.
+ *
+ * pact reports the position of the `(print …)` that produced a line. When
+ * the source there is `(print (format "<template>" [<arguments>]))`, the
+ * printed text is the template with each `{}` filled in, so every value on
+ * the line can be traced to the expression behind it:
+ *
+ *   - a `{}` whose expression is `(env-gas)`, or a name bound to it by the
+ *     enclosing `let` (`(let ((g (env-gas))) (print (format "…{}" [g])))`),
+ *     is a reading. Other numbers on the line — a budget, a step, a chain
+ *     id — are not, whatever the wording;
+ *   - failing that, a template that names `gas` and has exactly ONE `{}`,
+ *     filled by something the file computed (a difference of two readings,
+ *     a list of them), is a reading marked `derived`: the file says it is
+ *     gas, and there is no other number it could mean;
+ *   - anything else that mentions gas — a plain string, a template with
+ *     several computed values, a constant such as a limit — is passed
+ *     through as text in `otherGasLines`. It is never turned into a number.
+ *
+ * An earlier version read "a line that names gas and ends in a number".
+ * `"gas: 160000, step: 2"` was then a reading of 2.
+ */
+function createPrintReader(source: SourceReader): PrintReader {
+  const forms = new Map<string, PrintFormat | null>();
+  const bindings = new Map<string, boolean>();
+
+  const formAt = (entry: TraceEntry): PrintFormat | null => {
+    const { startLine, startCol, endLine, endCol } = entry.span;
+    const key = `${entry.file}\0${startLine}:${startCol}-${endLine}:${endCol}`;
+    const known = forms.get(key);
+    if (known !== undefined) return known;
+    const text = sourceRange(source(entry.file), entry.span);
+    const parsed = text === null ? null : parsePrintFormat(text);
+    forms.set(key, parsed);
+    return parsed;
+  };
+
+  const isGas = (arg: string, entry: TraceEntry): boolean => {
+    if (ENV_GAS.test(arg)) return true;
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(arg)) return false;
+    const key = `${entry.file}\0${entry.span.startLine}:${entry.span.startCol}\0${arg}`;
+    let bound = bindings.get(key);
+    if (bound === undefined) {
+      bound = boundToEnvGas(arg, source(entry.file), entry.span);
+      bindings.set(key, bound);
+    }
+    return bound;
+  };
+
+  return (entry, wantLabel) => {
+    const raw = printedText(entry);
+    if (raw.length > MAX_PRINTED) {
+      return GAS_WORD.test(raw.slice(0, MAX_PRINTED)) ? 'other' : [];
+    }
+    const other = (): GasMeasurement[] | 'other' =>
+      GAS_WORD.test(raw) ? 'other' : [];
+
+    const form = formAt(entry);
+    if (!form) return other();
+    const ranges = locateValues(form.template, raw);
+    if (!ranges || ranges.length === 0 || form.args.length < ranges.length) {
+      return other();
+    }
+
+    const at = { file: entry.file, line: entry.line };
+    const label = (start: number) =>
+      wantLabel ? labelBefore(raw, start, ranges[ranges.length - 1]![1]) : undefined;
+
+    // 1. Values whose expression is (env-gas).
+    const direct: GasMeasurement[] = [];
+    for (let i = 0; i < ranges.length; i++) {
+      if (!isGas(form.args[i]!, entry)) continue;
+      const [start, end] = ranges[i]!;
+      const gas = wholeNumber(raw.slice(start, end));
+      if (gas === null) continue;
+      const name = label(start);
+      direct.push({ ...(name ? { label: name } : {}), gas, ...at });
+    }
+    if (direct.length > 0) return direct;
+
+    // 2. One computed value on a line the file labels gas.
+    if (
+      ranges.length === 1 &&
+      GAS_WORD.test(form.template) &&
+      !isConstant(form.args[0]!)
+    ) {
+      const [start, end] = ranges[0]!;
+      const values = wholeNumbers(raw.slice(start, end));
+      if (values) {
+        const name = label(start);
+        return values.map((gas, i) => {
+          const numbered =
+            values.length === 1
+              ? name
+              : `${name ? name + ' ' : ''}[${i + 1} of ${values.length}]`;
+          return {
+            ...(numbered ? { label: numbered } : {}),
+            gas,
+            ...at,
+            derived: true as const
+          };
+        });
+      }
+    }
+    return other();
+  };
+}
+
+/** The source text of a span pact reported (0-based lines, end exclusive). */
+function sourceRange(
+  lines: string[] | null,
+  span: TraceEntry['span']
+): string | null {
+  if (!lines) return null;
+  const { startLine, startCol, endLine, endCol } = span;
+  if (endLine < startLine || endLine - startLine > 80) return null;
+  const first = lines[startLine];
+  const lastLine = lines[endLine];
+  if (first === undefined || lastLine === undefined) return null;
+  if (startLine === endLine) return first.slice(startCol, endCol);
+  const parts = [first.slice(startCol)];
+  let size = parts[0]!.length;
+  for (let i = startLine + 1; i < endLine; i++) {
+    size += lines[i]!.length + 1;
+    if (size > MAX_PRINT_FORM) return null;
+    parts.push(lines[i]!);
+  }
+  parts.push(lastLine.slice(0, endCol));
+  return parts.join('\n');
+}
+
+/** How far back, and how much text, is searched for the `let` around a print. */
+const MAX_BINDING_LINES = 400;
+const MAX_BINDING_TEXT = 20_000;
+
+/**
+ * Whether `name`, used in a print at `span`, is bound to `(env-gas)` by the
+ * form the print stands in: the nearest binding of that name before the
+ * print, within the same top-level form, is `(name (env-gas))`.
+ *
+ * The top-level form is taken to start at the nearest earlier line that
+ * opens a bracket in column 0. A form laid out otherwise only shortens the
+ * search, which can leave a reading `derived` or unread — never invent one.
+ */
+function boundToEnvGas(
+  name: string,
+  lines: string[] | null,
+  span: TraceEntry['span']
+): boolean {
+  if (!lines) return false;
+  let top = span.startLine;
+  if (span.startCol === 0 && lines[top]?.startsWith('(')) return false;
+  const floor = Math.max(0, span.startLine - MAX_BINDING_LINES);
+  while (top > floor && !lines[top]!.startsWith('(')) top--;
+  if (!lines[top]?.startsWith('(')) return false;
+
+  const parts: string[] = [];
+  let size = 0;
+  for (let i = top; i < span.startLine; i++) {
+    size += lines[i]!.length + 1;
+    if (size > MAX_BINDING_TEXT) return false;
+    parts.push(lines[i]!);
+  }
+  parts.push((lines[span.startLine] ?? '').slice(0, span.startCol));
+  // Comments and strings blanked: a binding written in either is not one.
+  const code = maskNonCode(parts.join('\n'));
+
+  // The name is letters, digits, `-` and `_` only (checked by the caller).
+  const binding = new RegExp(`\\(\\s*${name}(?::[^\\s()]{1,40})?\\s+`, 'g');
+  let lastEnd = -1;
+  for (let m = binding.exec(code); m !== null; m = binding.exec(code)) {
+    lastEnd = m.index + m[0].length;
+  }
+  if (lastEnd < 0) return false;
+  return /^\(\s*env-gas\s*\)\s*\)/.test(code.slice(lastEnd, lastEnd + 200));
+}
+
+/** A number or string literal: a constant the file wrote, not a measurement. */
+function isConstant(arg: string): boolean {
+  return /^-?\d[\d.]*$/.test(arg) || arg.startsWith('"');
+}
+
+/** `"412"` → 412; anything else → null. */
+function wholeNumber(text: string): number | null {
+  if (text.length === 0 || text.length > 16) return null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 48 || c > 57) return null;
+  }
+  const n = Number(text);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/** `"412"` → [412]; `"[812, 1904]"` → [812, 1904]; anything else → null. */
+function wholeNumbers(text: string): number[] | null {
+  const one = wholeNumber(text);
+  if (one !== null) return [one];
+  if (!text.startsWith('[') || !text.endsWith(']')) return null;
+  const values: number[] = [];
+  for (const item of text.slice(1, -1).split(',')) {
+    const n = wholeNumber(item.trim());
+    if (n === null) return null;
+    values.push(n);
+  }
+  return values;
+}
+
+/**
+ * A label for a reading: the line up to the number, without the word
+ * `gas`; when the number comes first, what follows the last value instead.
+ */
+function labelBefore(raw: string, start: number, lastEnd: number): string | undefined {
+  return tidyLabel(raw.slice(0, start)) ?? tidyLabel(raw.slice(lastEnd));
+}
+
+function tidyLabel(text: string): string | undefined {
+  // Drop the word: a leading "GAS …" that names the line, else the last one.
+  let word: RegExpMatchArray | undefined;
+  for (const m of text.matchAll(GAS_WORDS)) {
+    if (m.index === 0) {
+      word = m;
+      break;
+    }
+    word = m;
+  }
+  let label = word
+    ? text.slice(0, word.index) + ' ' + text.slice(word.index! + word[0].length)
+    : text;
+  label = label
     .replace(/\s+/g, ' ')
     .replace(/([([{]) /g, '$1')
-    .replace(/ ([)\]},:;])/g, '$1')
-    .replace(/\(\)|\[\]|\{\}/g, '')
-    .replace(/ {2,}/g, ' ')
-    .replace(/^[ :=,.;>-]+/, '')
-    .replace(/[ :=,.;>-]+$/, '');
+    .replace(/ ([)\]},:;])/g, '$1');
+  // Brackets the word stood in, innermost first.
+  for (let i = 0; i < 8; i++) {
+    const next = label.replace(/\(\)|\[\]|\{\}/g, '');
+    if (next === label) break;
+    label = next;
+  }
+  label = trimChars(label.replace(/ {2,}/g, ' '), ' :=,.;>-/@');
   return /[A-Za-z0-9]/.test(label) ? label : undefined;
+}
+
+/** `text` without leading and trailing characters from `chars`. */
+function trimChars(text: string, chars: string): string {
+  let a = 0;
+  let b = text.length;
+  while (a < b && chars.includes(text[a]!)) a++;
+  while (b > a && chars.includes(text[b - 1]!)) b--;
+  return text.slice(a, b);
 }
