@@ -34,8 +34,16 @@ export interface FakeDockerSpec {
  * Create a fake docker binary that emits the configured output.
  * Returns the absolute path to a chmod +x Node script.
  */
+/**
+ * Directories these fixtures created. The cleanup helpers delete
+ * recursively, so they delete nothing else: a path that did not come from
+ * here is left alone.
+ */
+const created = new Set<string>();
+
 export function createFakeDocker(spec: FakeDockerSpec = {}): string {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-docker-'));
+  created.add(tmpDir);
   const scriptPath = path.join(tmpDir, 'docker');
   const encoded = JSON.stringify(spec);
   const src = `#!/usr/bin/env node
@@ -69,10 +77,40 @@ if (spec.delayMs && spec.delayMs > 0) {
   return scriptPath;
 }
 
-/** Remove the tmp dir containing a fake docker script. */
+/**
+ * A fake binary with a body of the caller's choosing, in a directory of its
+ * own. Use this, never a path written straight into `os.tmpdir()`: the
+ * cleanup below removes the directory a script is in.
+ */
+export function createFakeScript(source: string): string {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-docker-'));
+  created.add(tmpDir);
+  const scriptPath = path.join(tmpDir, 'docker');
+  fs.writeFileSync(scriptPath, source, { mode: 0o755 });
+  return scriptPath;
+}
+
+/**
+ * Remove the tmp dir containing a fake docker script — only a script made
+ * by `createFakeDocker` or `createFakeScript`.
+ *
+ * This removed `dirname(scriptPath)` whatever the path was. One test passed
+ * a script it had written straight into `os.tmpdir()`, so the directory
+ * removed was the temp directory itself: everything in it the user could
+ * delete, the test runner's own working files included. That is what made
+ * whole test files fail with `ENOENT … /tmp/<id>/ssr/.tmp-…`, and it is why
+ * it looked random — the removal stops at the first entry it may not
+ * delete, and directory order decides what goes before that.
+ */
 export function cleanupFakeDocker(scriptPath: string): void {
+  const dir = path.dirname(scriptPath);
+  if (!created.delete(dir)) {
+    throw new Error(
+      `cleanupFakeDocker: ${scriptPath} was not made by these fixtures; refusing to remove ${dir}`
+    );
+  }
   try {
-    fs.rmSync(path.dirname(scriptPath), { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   } catch {
     // ignore
   }
@@ -86,6 +124,7 @@ export function createTempWorkspace(
   composeFiles: Record<string, string> = {}
 ): string {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-devnet-ws-'));
+  created.add(ws);
   fs.mkdirSync(path.join(ws, 'dao'), { recursive: true });
   for (const [rel, content] of Object.entries(composeFiles)) {
     const abs = path.join(ws, rel);
@@ -95,7 +134,13 @@ export function createTempWorkspace(
   return ws;
 }
 
+/** Remove a workspace made by `createTempWorkspace` — and nothing else. */
 export function cleanupTempWorkspace(ws: string): void {
+  if (!created.delete(ws)) {
+    throw new Error(
+      `cleanupTempWorkspace: ${ws} was not made by createTempWorkspace; refusing to remove it`
+    );
+  }
   try {
     fs.rmSync(ws, { recursive: true, force: true });
   } catch {
