@@ -537,7 +537,10 @@ function detectGovernanceAlwaysTrue(ctx: Ctx): DetectedTrap[] {
   }
   if (caps.size === 0) return findings;
 
-  const reported = new Set<number>();
+  // Each capability is read once, whatever the outcome: a file of many
+  // unclosed module headers would otherwise send every one of them back to
+  // the same capability.
+  const examined = new Set<number>();
   const header = new RegExp(`\\(\\s*module\\s+${IDENT}\\s+(${IDENT})`, 'g');
   let h: RegExpExecArray | null;
   while ((h = header.exec(code)) !== null) {
@@ -547,7 +550,8 @@ function detectGovernanceAlwaysTrue(ctx: Ctx): DetectedTrap[] {
     const moduleEnd = closeOf(close, h.index);
     const limit = moduleEnd === -1 ? code.length : moduleEnd;
     const capStart = firstIn(positions, h.index, limit);
-    if (capStart === -1 || reported.has(capStart)) continue;
+    if (capStart === -1 || examined.has(capStart)) continue;
+    examined.add(capStart);
     const capEnd = closeOf(close, capStart);
     if (capEnd === -1) continue;
 
@@ -569,7 +573,6 @@ function detectGovernanceAlwaysTrue(ctx: Ctx): DetectedTrap[] {
       body.push(t);
     }
     if (tokens.length < 16 && body.length === 1 && body[0] === 'true') {
-      reported.add(capStart);
       findings.push({
         kind: 'GOVERNANCE_ALWAYS_TRUE',
         severity: 'critical',

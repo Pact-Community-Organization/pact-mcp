@@ -136,6 +136,13 @@ describe('analyzeTraps', () => {
       within(3_000, '(module m G (defcap G () true) '.repeat(60_000));
     });
 
+    test('many unclosed module headers sharing one capability', () => {
+      within(
+        3_000,
+        '(module a b'.repeat(90_000) + '(defcap b' + ' '.repeat(1_000_000) + ')'
+      );
+    });
+
     test('2 MB of brackets of every kind, unbalanced', () => {
       within(3_000, '([{'.repeat(340_000) + ')]}'.repeat(100_000));
     });
