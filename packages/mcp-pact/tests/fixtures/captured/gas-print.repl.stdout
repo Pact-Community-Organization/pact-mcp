@@ -44,4 +44,8 @@ gas-print.repl:68:19-68:56:Print: "GAS lambda: 99991"
 gas-print.repl:67:0-68:67:Trace: [()]
 gas-print.repl:70:19-70:61:Print: "gas 99992 of 150000"
 gas-print.repl:69:0-70:72:Trace: [()]
+gas-print.repl:73:0-73:45:Print: "GAS claim — 179"
+gas-print.repl:74:0-74:54:Print: "GAS two
+lines: 182"
+gas-print.repl:77:0-77:43:Print: "gas limit: [160000]"
 Load successful

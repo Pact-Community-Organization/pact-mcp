@@ -69,3 +69,10 @@
   (map (lambda (g) (print (format "GAS lambda: {}" [g]))) [99991]))
 (let ((g (env-gas)))
   (map (lambda (g) (print (format "gas {} of {}" [g 150000]))) [99992]))
+
+;; Read only when the print form is plain ASCII and prints a single line.
+(print (format "GAS claim — {}" [(env-gas)]))
+(print (format "GAS {}: {}" ["two\nlines" (env-gas)]))
+
+;; A list of nothing but literals is a literal.
+(print (format "gas limit: {}" [[160000]]))

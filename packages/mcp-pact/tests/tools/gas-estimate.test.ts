@@ -104,7 +104,7 @@ describe('pact_gas_estimate', () => {
     // The numbers the earlier, wording-based rule reported for these lines.
     test('a budget, a limit, a step or a chain id is never the reading', async () => {
       const gas = (await run('gas-print.repl')).measurements.map((m) => m.gas);
-      for (const not of [150_000, 2, 10, 1, 0, 9, 5, 777, 999_999, 1000, 99_992]) {
+      for (const not of [150_000, 2, 10, 1, 0, 9, 5, 777, 999_999, 1000, 99_992, 160_000]) {
         expect(gas).not.toContain(not);
       }
     });
@@ -142,7 +142,12 @@ describe('pact_gas_estimate', () => {
         { ...at(61), text: '1 gas 777 x gas 159 x 5' },
         // a literal, and a name next to another value
         { ...at(64), text: 'GAS after emoji: 999999' },
-        { ...at(71), text: 'gas 99992 of 150000' }
+        { ...at(71), text: 'gas 99992 of 150000' },
+        // a print form that is not plain ASCII; a text printed over two
+        // lines; a list of nothing but literals
+        { ...at(74), text: 'GAS claim — 179' },
+        { ...at(75), text: 'GAS two\nlines: 182' },
+        { ...at(78), text: 'gas limit: [160000]' }
       ]);
       expect(p.otherGasLineCount).toBeUndefined();
       expect(p.measurementsTruncated).toBeUndefined();
@@ -356,6 +361,104 @@ describe('pact_gas_estimate', () => {
         expect(Date.now() - started).toBeLessThan(2_000);
         expect(p.measurements).toEqual([]);
         expect(p.otherGasLineCount).toBe(20_000);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // Printed text reaches the parser line by line. A value that prints a
+    // line break splits the text, and the parser leaves out a line that
+    // reads as pact's own closing line — so the pieces could be laid over
+    // the template in a way the whole text could not.
+    test('text that arrived over several lines is not read', async () => {
+      const p = await feed([`${claim}"GAS claim: `, 'Load successful', '7"']);
+      expect(p.measurements).toEqual([]);
+      expect(p.otherGasLines).toHaveLength(1);
+      const q = await feed([`${claim}"GAS claim: 7`]);
+      expect(q.measurements).toEqual([]);
+    });
+
+    test('one file under many spellings is read once, and named one way', async () => {
+      const read = vi.spyOn(fs, 'readFileSync');
+      try {
+        const spellings = Array.from(
+          { length: 60 },
+          (_, i) => `${'./'.repeat(i)}${claim}"GAS claim: ${i}"`
+        );
+        const p = await feed(spellings);
+        expect(p.measurements).toHaveLength(60);
+        expect(new Set(p.measurements.map((m) => m.file))).toEqual(
+          new Set(['gas-print.repl'])
+        );
+        const reads = read.mock.calls.filter((c) =>
+          String(c[0]).endsWith('gas-print.repl')
+        );
+        expect(reads).toHaveLength(1);
+      } finally {
+        read.mockRestore();
+      }
+    });
+
+    // The label of a top-level reading is the code line before it. Looking
+    // for that line once per position, over a block of long blank lines,
+    // cost positions × block; it is looked for once per line.
+    test('many readings on one line after a block of long blank lines cost little', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gas-labels-'));
+      try {
+        const n = 4_000;
+        fs.writeFileSync(
+          path.join(dir, 'row.repl'),
+          `(+ 1 2)\n${(' '.repeat(2_000) + '\n').repeat(199)}${'(env-gas)'.repeat(n)}\n`
+        );
+        const rowTool = createGasEstimateTool({ workspaceRoot: dir, pactBin: 'pact' });
+        const lines = Array.from(
+          { length: n },
+          (_, k) => `row.repl:200:${k * 9}-200:${k * 9 + 9}:Trace: ${k}`
+        );
+        mockSpawn.mockResolvedValueOnce({
+          stdout: lines.join('\n') + '\nLoad successful\n',
+          stderr: '',
+          exitCode: 0
+        } as never);
+        const started = Date.now();
+        const p = (await rowTool({ file: 'row.repl' })).content[0]!;
+        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(p.measurementCount).toBe(n);
+        expect(p.measurements[0]).toMatchObject({ label: '(+ 1 2)', gas: 0 });
+        expect(p.maxGas).toBe(n - 1);
+        expect(p.positionLimitHit).toBeUndefined();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // Past 5,000 distinct positions nothing more is looked up. A reading
+    // lost that way must not look like a clean result: before, a file whose
+    // only reading over the limit came last reported overLimit false.
+    test('readings past the position limit are reported as missing, not as absent', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gas-limit-'));
+      try {
+        const n = 5_001;
+        fs.writeFileSync(path.join(dir, 'many.repl'), '(env-gas)\n'.repeat(n));
+        const manyTool = createGasEstimateTool({ workspaceRoot: dir, pactBin: 'pact' });
+        const lines = Array.from(
+          { length: n },
+          (_, k) => `many.repl:${k}:0-${k}:9:Trace: ${k === n - 1 ? 160_000 : 0}`
+        );
+        mockSpawn.mockResolvedValueOnce({
+          stdout: lines.join('\n') + '\nLoad successful\n',
+          stderr: '',
+          exitCode: 0
+        } as never);
+        const p = (await manyTool({ file: 'many.repl' })).content[0]!;
+        expect(p.positionLimitHit).toBe(true);
+        expect(p.warning).toMatch(/^Incomplete: /);
+        expect(p.measurementCount).toBe(5_000);
+        // the reading that was not looked up is not in the numbers...
+        expect(p.maxGas).toBe(0);
+        expect(p.overLimit).toBe(false);
+        // ...and the result says they are incomplete
+        expect(p.warning).toMatch(/do not cover them/);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }

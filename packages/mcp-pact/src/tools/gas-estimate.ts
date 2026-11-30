@@ -126,6 +126,12 @@ export interface GasEstimateResult {
   otherGasLines?: OtherGasLine[];
   /** How many such lines there were, when more than are listed. */
   otherGasLineCount?: number;
+  /**
+   * Present when the run named more source positions than are looked up
+   * (5,000): readings from the positions past that are missing from
+   * everything above.
+   */
+  positionLimitHit?: true;
   warning?: string;
   /** Interpreter error, when the file did not load. */
   interpreterError?: string;
@@ -152,8 +158,9 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
     const source = createSourceReader(target.cwd);
     // What a file prints is its own to choose, so the lists are capped;
     // the maximum, the sum and overLimit still cover every reading found.
-    const printed = createPrintReader(source);
-    const envGas = createEnvGasReader(source);
+    const budget: PositionBudget = { used: 0, hit: false };
+    const printed = createPrintReader(source, budget);
+    const envGas = createEnvGasReader(source, budget);
     const measurements: GasMeasurement[] = [];
     const otherGasLines: OtherGasLine[] = [];
     let found = 0;
@@ -212,6 +219,7 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
       result.otherGasLines = otherGasLines;
       if (others > otherGasLines.length) result.otherGasLineCount = others;
     }
+    if (budget.hit) result.positionLimitHit = true;
     if (outcome.error) result.interpreterError = capText(outcome.error);
     if (found === 0) {
       result.warning =
@@ -227,12 +235,23 @@ export function createGasEstimateTool(config: GasEstimateToolConfig) {
           'Every reading is 0: the file does not meter gas. Add (env-gasmodel "table") and (env-gaslimit 150000) before the first reading.';
       }
     }
+    if (budget.hit) {
+      result.warning =
+        `Incomplete: the run reported more than ${MAX_POSITIONS} distinct source positions, and readings from the positions past that were not looked up. maxGas, totalGas and overLimit do not cover them. Split the file.` +
+        (result.warning ? ' ' + result.warning : '');
+    }
     return { content: [result] };
   };
 }
 
 /** Largest source file read to look up what a trace line refers to. */
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
+
+/** Most source read in one run, over all files. */
+const MAX_SOURCE_TOTAL_BYTES = 64 * 1024 * 1024;
+
+/** Most distinct file names resolved in one run. */
+const MAX_SOURCE_NAMES = 2_000;
 
 /** A source file the trace names. */
 interface SourceFile {
@@ -262,15 +281,21 @@ interface SourceReader {
  * one. Lines holding such a character get a column table, built once.
  */
 function createSourceReader(workspaceRoot: string): SourceReader {
-  const cache = new Map<string, SourceFile | null>();
-  const name = (file: string) =>
-    path.isAbsolute(file) ? path.relative(workspaceRoot, file) : file;
+  // By the name the trace used, and by the file that name leads to: one
+  // file has any number of spellings (`a.repl`, `./a.repl`, `././a.repl`).
+  const byName = new Map<string, SourceFile | null>();
+  const byPath = new Map<string, SourceFile | null>();
+  let bytesLeft = MAX_SOURCE_TOTAL_BYTES;
 
-  const load = (file: string): SourceFile | null => {
+  const name = (file: string) =>
+    path.normalize(path.isAbsolute(file) ? path.relative(workspaceRoot, file) : file);
+
+  const load = (resolved: string, shown: string): SourceFile | null => {
     let lines: string[];
     try {
-      const resolved = resolveInsideWorkspace(workspaceRoot, name(file));
-      if (fs.statSync(resolved).size > MAX_SOURCE_BYTES) return null;
+      const size = fs.statSync(resolved).size;
+      if (size > MAX_SOURCE_BYTES || size > bytesLeft) return null;
+      bytesLeft -= size;
       lines = fs.readFileSync(resolved, 'utf-8').split('\n');
     } catch {
       return null;
@@ -285,7 +310,7 @@ function createSourceReader(workspaceRoot: string): SourceReader {
       return t;
     };
     return {
-      name: name(file),
+      name: shown,
       lines,
       slice(line, startCol, endCol, max) {
         const text = lines[line];
@@ -304,12 +329,26 @@ function createSourceReader(workspaceRoot: string): SourceReader {
   return {
     name,
     open(file) {
-      let known = cache.get(file);
-      if (known === undefined) {
-        known = load(file);
-        cache.set(file, known);
+      const known = byName.get(file);
+      if (known !== undefined) return known;
+      let found: SourceFile | null = null;
+      if (byName.size < MAX_SOURCE_NAMES) {
+        try {
+          const shown = name(file);
+          const resolved = resolveInsideWorkspace(workspaceRoot, shown);
+          const loaded = byPath.get(resolved);
+          if (loaded !== undefined) {
+            found = loaded;
+          } else {
+            found = load(resolved, shown);
+            byPath.set(resolved, found);
+          }
+        } catch {
+          found = null;
+        }
+        byName.set(file, found);
       }
-      return known;
+      return found;
     }
   };
 }
@@ -351,14 +390,46 @@ const MAX_POSITIONS = 5_000;
 const GAS_WORD = /\bgas(?:-probe)?(?![A-Za-z0-9_-])/i;
 const GAS_WORDS = /\bgas(?:-probe)?(?![A-Za-z0-9_-])/gi;
 
-const ENV_GAS = /^\(\s*env-gas\s*\)$/;
+/** `(env-gas)`, with nothing but ASCII blanks inside the brackets. */
+const ENV_GAS = /^\([ \t\r\n]*env-gas[ \t\r\n]*\)$/;
+
+/** Source positions looked up so far, shared by both readers of a run. */
+interface PositionBudget {
+  used: number;
+  hit: boolean;
+}
+
+/** Whether another position may be looked up; records it when not. */
+function takePosition(budget: PositionBudget): boolean {
+  if (budget.used >= MAX_POSITIONS) {
+    budget.hit = true;
+    return false;
+  }
+  budget.used++;
+  return true;
+}
+
+/**
+ * Whether `text` is plain ASCII: printable characters, tab, CR and LF.
+ * Source is read here only when it is — the tool vouches for a form it is
+ * certain to split into the same pieces the interpreter does.
+ */
+function isPlainAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c > 126 || (c < 32 && c !== 9 && c !== 10 && c !== 13)) return false;
+  }
+  return true;
+}
 
 type EnvGasReader = (entry: TraceEntry) => GasMeasurement | null;
 
 /** A traced integer whose form is exactly `(env-gas)`. */
-function createEnvGasReader(source: SourceReader): EnvGasReader {
+function createEnvGasReader(source: SourceReader, budget: PositionBudget): EnvGasReader {
   // null: the position is not an (env-gas). Otherwise the label found there.
   const positions = new Map<string, { label?: string; file: string } | null>();
+  // The code line before a line is the same for every reading on that line.
+  const before = new Map<string, string | undefined>();
 
   const lookUp = (entry: TraceEntry): { label?: string; file: string } | null => {
     const { startLine, startCol, endLine, endCol } = entry.span;
@@ -366,8 +437,14 @@ function createEnvGasReader(source: SourceReader): EnvGasReader {
     const file = source.open(entry.file);
     const form = file?.slice(startLine, startCol, endCol, 64);
     if (!file || !form || !ENV_GAS.test(form)) return null;
-    const rest = file.slice(startLine, endCol, null, Number.MAX_SAFE_INTEGER) ?? '';
-    const label = trailingComment(rest) ?? precedingCode(file.lines, startLine);
+    let label = trailingComment(
+      file.slice(startLine, endCol, null, Number.MAX_SAFE_INTEGER) ?? ''
+    );
+    if (label === undefined) {
+      const key = `${file.name}\0${startLine}`;
+      if (!before.has(key)) before.set(key, precedingCode(file.lines, startLine));
+      label = before.get(key);
+    }
     return { ...(label ? { label } : {}), file: file.name };
   };
 
@@ -378,7 +455,7 @@ function createEnvGasReader(source: SourceReader): EnvGasReader {
     const key = `${entry.file}\0${startLine}:${startCol}-${endLine}:${endCol}`;
     let at = positions.get(key);
     if (at === undefined) {
-      if (positions.size >= MAX_POSITIONS) return null;
+      if (!takePosition(budget)) return null;
       at = lookUp(entry);
       positions.set(key, at);
     }
@@ -452,7 +529,7 @@ type PrintReader = (
  * can attach any number to a real `(env-gas)` print. Readings are what the
  * file reports about itself.
  */
-function createPrintReader(source: SourceReader): PrintReader {
+function createPrintReader(source: SourceReader, budget: PositionBudget): PrintReader {
   const forms = new Map<string, PrintFormat | null>();
 
   const formAt = (entry: TraceEntry): PrintFormat | null => {
@@ -460,9 +537,10 @@ function createPrintReader(source: SourceReader): PrintReader {
     const key = `${entry.file}\0${startLine}:${startCol}-${endLine}:${endCol}`;
     const known = forms.get(key);
     if (known !== undefined) return known;
-    if (forms.size >= MAX_POSITIONS) return null;
+    if (!takePosition(budget)) return null;
     const text = sourceRange(source.open(entry.file), entry.span);
-    const parsed = text === null ? null : parsePrintFormat(text);
+    const parsed =
+      text === null || !isPlainAscii(text) ? null : parsePrintFormat(text);
     forms.set(key, parsed);
     return parsed;
   };
@@ -474,6 +552,19 @@ function createPrintReader(source: SourceReader): PrintReader {
     }
     const other = (): GasMeasurement[] | 'other' =>
       GAS_WORD.test(raw) ? 'other' : [];
+
+    // A format prints one quoted string. Text that runs over several lines
+    // reaches this parser in pieces, and pieces can be laid over a template
+    // in ways the whole text could not: it is not read.
+    const whole = entry.text;
+    if (
+      whole.length < 2 ||
+      !whole.startsWith('"') ||
+      !whole.endsWith('"') ||
+      whole.includes('\n')
+    ) {
+      return other();
+    }
 
     const form = formAt(entry);
     if (!form) return other();
@@ -555,15 +646,25 @@ function sourceRange(
   return parts.join('\n');
 }
 
-/** A literal the file wrote — a number, a string, a symbol, a boolean — not a measurement. */
+/**
+ * A literal the file wrote — a number, a string, a symbol, a boolean, or a
+ * list or object of nothing else — not a measurement.
+ */
 function isLiteral(arg: string): boolean {
   return (
-    /^-?\d[\d.]*$/.test(arg) ||
     arg.startsWith('"') ||
     arg.startsWith("'") ||
     arg === 'true' ||
-    arg === 'false'
+    arg === 'false' ||
+    // no name and no call anywhere in it: digits, brackets and punctuation
+    !/[A-Za-z(]/.test(maskStrings(arg))
   );
+}
+
+/** `arg` with the contents of its string literals removed. */
+function maskStrings(arg: string): string {
+  if (!arg.includes('"')) return arg;
+  return arg.replace(/"(?:[^"\\]|\\.)*"/g, '""');
 }
 
 /** `"412"` → 412; anything else → null. */

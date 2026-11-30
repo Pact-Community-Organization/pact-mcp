@@ -159,29 +159,35 @@ printed:
     number measures: `(print (format "gas remaining: {}" [(- 150000 (env-gas))]))`
     is reported too. A list is one reading per element.
   - Anything else that mentions gas is never turned into a number: a plain
-    string, a constant such as `(format "gas limit: {}" [150000])`, a
+    string, a literal such as `(format "gas limit: {}" [150000])`, a
     template with several values none of which is `(env-gas)`, or text the
     template fits in more than one way (a value that itself contains the
     words following its `{}`). The first 20 such lines are returned as
     text in `otherGasLines` (`otherGasLineCount` when there are more), for
     you to read.
-- `maxGas`, `totalGas` and `overLimit` cover every reading found, derived
-  ones included. `measurements` lists at most 500; when a file takes more,
+- `maxGas`, `totalGas` and `overLimit` cover every reading looked up,
+  derived ones included. `measurements` lists at most 500; when a file takes more,
   the result carries `measurementsTruncated` and `measurementCount`.
 - A reading that is only compared —
   `(expect "under budget" true (< (env-gas) 5000))` — is checked by the file
   but never printed, so it is not reported. Print it as well to see it.
 - At the top level, an integer is a reading only when the form that
   produced it is `(env-gas)`; other integer results are ignored.
-- A print is read when it is at most 4,000 characters of source and its
-  line at most 500 characters; a template using an escape other than `\"`
-  or `\\` is not read. Source files over 8 MiB are not opened, and at
-  most 5,000 distinct positions are looked up in one run.
-- The trace is text the file under test also writes to. A file that prints
-  a line shaped like pact's own report of a print can attach any number to
-  one of its `(env-gas)` prints: readings are what a file reports about
-  itself.
-- The scan and the gas parser are linear in the size of their input.
+- A print is read when its source is plain ASCII, at most 4,000
+  characters long, and what it printed is one line of at most 500
+  characters; a template using an escape other than `\"` or `\\` is not
+  read. Anything else that mentions gas goes to `otherGasLines`.
+- Limits of one run: source files over 8 MiB are not opened (64 MiB in
+  all), and at most 5,000 distinct source positions are looked up. When a
+  run reports more, the result carries `positionLimitHit` and a warning
+  that begins `Incomplete:` — the readings past the limit are missing from
+  `maxGas`, `totalGas` and `overLimit`.
+- The trace is text the file under test also writes to, so a file can
+  print text that reads as pact's own output and attach any number to one
+  of its `(env-gas)` forms. Readings are what a file reports about itself.
+- The scan is linear in the size of its input. Reading gas costs time in
+  proportion to pact's output and to the source files it names, within the
+  limits above.
 - Readings in a file loaded by the one you name are found, with their
   file, named relative to the workspace.
 - Without `(env-gasmodel "table")` every reading is 0, and the result says

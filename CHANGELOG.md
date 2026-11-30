@@ -21,8 +21,9 @@ The packed 0.4.0 was installed in a clean directory and run over 113 real
   `(print (format "GAS claim: {}" [(env-gas)]))`, bind the reading in a
   `let` first, add the budget (`"…: {} of 150000"`), or print a list. A
   printed reading is now read from the source: pact reports where a
-  printed line came from, and a `{}` whose expression there is `(env-gas)`
-  is the reading, wherever it stands on the line. One value that is not a
+  printed line came from, and when the source there is a plain-ASCII
+  `(print (format "…" [...]))` printing one line, a `{}` whose expression
+  is `(env-gas)` is the reading, wherever it stands on the line. One value that is not a
   literal, on a line the file labels `gas`, is reported as `derived` — a
   name bound by a `let` included: names are not followed back. Any other
   line that mentions gas is returned as text in `otherGasLines` and never
@@ -34,8 +35,9 @@ The packed 0.4.0 was installed in a clean directory and run over 113 real
   UTF-16 offsets, so a character outside the Basic Multilingual Plane
   earlier on a line moved every later reading on it to the wrong form.
 - `pact_gas_estimate` lists at most 500 readings (`measurementsTruncated`,
-  `measurementCount`); the maximum, the sum and `overLimit` cover all of
-  them. A file printing several hundred thousand readings made the tool
+  `measurementCount`); the maximum, the sum and `overLimit` cover every
+  reading looked up, and a run that names more than 5,000 source positions
+  says its numbers are incomplete (`positionLimitHit`). A file printing several hundred thousand readings made the tool
   fail with a stack overflow.
 - A reading that is only compared and never printed cannot be reported;
   when a file yields no reading at all, the warning says so.
